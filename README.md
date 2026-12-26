@@ -12,8 +12,8 @@ Rent, rooms, tenants, dues, invoices and KYC for PG owners. One app, many PGs, e
 
 ## What doesn't exist yet
 
-- **Sign-up is closed.** The main website shows the homepage (`pages/Home.tsx`), and its sign-in buttons say "Opening soon" and point to the demo. The made-up-data demo (`VITE_DEMO=1`, see `demo/README.md`) has a Vercel project and address of its own.
-- Two made-up PGs were checked on that Supabase project (`supabase/tests/live.ts`), with a stand-in for sign-in. Real WorkOS sign-in is untested.
+- **Sign-up is open for testing only.** The main website shows the homepage (`pages/Home.tsx`), and its buttons open WorkOS, which still runs in its test environment. The made-up-data demo (`VITE_DEMO=1`, see `demo/README.md`) has a Vercel project and address of its own.
+- Two made-up PGs were checked on that Supabase project (`supabase/tests/live.ts`), with a stand-in for sign-in. The live WorkOS pages open and accept the redirect, but no real account has been through the app yet.
 - Subscription charging: a PG has a `plan_status`, but there is no price, trial length or payment provider.
 - Adding a caretaker from the app, and the Android project.
 - Tax wording on invoices needs a chartered accountant's check before owners rely on it.
@@ -23,7 +23,7 @@ Rent, rooms, tenants, dues, invoices and KYC for PG owners. One app, many PGs, e
 Each is a Vercel setting that takes effect on the next deploy.
 
 - `VITE_DEMO`: `1` only on the demo project, `0` on the main one.
-- `VITE_SIGNUP_OPEN`: set to `1` once WorkOS accepts the website's redirect address and `WORKOS_API_KEY` is saved in Supabase.
+- `VITE_SIGNUP_OPEN`: `1` on the main project. Without it the buttons say "Opening soon". It needs WorkOS to accept the website's redirect address and `WORKOS_API_KEY` to be saved in Supabase.
 - `VITE_SHOW_PRICE`: set to `1` to show the monthly price. Vercel's free plan is for non-commercial use, so move to a paid plan first.
 
 ## Run it
