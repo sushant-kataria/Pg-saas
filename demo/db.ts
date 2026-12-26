@@ -295,7 +295,14 @@ export function createClient() {
     storage: {
       from: () => ({
         async upload(path: string, bytes: Uint8Array, o: { contentType: string }) {
-          files.set(path, URL.createObjectURL(new Blob([bytes as BlobPart], { type: o.contentType })));
+          files.set(path, `${URL.createObjectURL(new Blob([bytes as BlobPart], { type: o.contentType }))}#${path}`);
+          return { error: null };
+        },
+        async createSignedUrls(paths: string[]) {
+          return { data: paths.map((path) => ({ path, signedUrl: files.get(path) || null })), error: null };
+        },
+        async remove(paths: string[]) {
+          for (const path of paths) files.delete(path);
           return { error: null };
         },
         async createSignedUrl(path: string) {

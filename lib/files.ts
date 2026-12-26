@@ -1,6 +1,6 @@
 
 export function isPdfDataUrl(value: string): boolean {
-  return value.startsWith('data:application/pdf') || value.includes('application/pdf');
+  return value.startsWith('data:application/pdf') || /\.pdf([?#]|$)/.test(value);
 }
 
 /**

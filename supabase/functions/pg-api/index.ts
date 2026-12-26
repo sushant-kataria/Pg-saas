@@ -162,8 +162,12 @@ const corsHeaders: Record<string, string> = {
   "Access-Control-Max-Age": "86400",
 };
 
+const FILE_PREFIX = "file:";
+
 function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
+  // A stored file's path never leaves the server. Routes that show files send links instead.
+  const body = JSON.stringify(data, (_key, v) => typeof v === "string" && v.startsWith(FILE_PREFIX) ? null : v);
+  return new Response(body, {
     status,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
@@ -735,6 +739,71 @@ async function uploadPaymentScreenshot(tenantId: number, dataUrl: string): Promi
   return path;
 }
 
+const TENANT_FILE_BUCKET = "tenant-files";
+const TENANT_FILE_TYPES: Record<string, string> = { ...SCREENSHOT_TYPES, "application/pdf": "pdf" };
+const MAX_TENANT_FILE_BYTES = 8 * 1024 * 1024;
+const FILE_LINK_SECONDS = 3600;
+
+/** Checks an uploaded photo or ID scan, before anything is saved. */
+function readTenantFile(dataUrl: string) {
+  const match = /^data:([a-z]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl);
+  const ext = match && TENANT_FILE_TYPES[match[1]];
+  if (!match || !ext) throw new HttpError("Upload the photo and IDs as JPG, PNG, WebP or PDF.", 400);
+  const bytes = Uint8Array.from(atob(match[2].replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  if (bytes.length > MAX_TENANT_FILE_BYTES) throw new HttpError("That file is over 8 MB. Upload a smaller one.", 400);
+  return { mime: match[1], ext, bytes };
+}
+
+/** Swaps newly uploaded files in a tenant record for the path they are stored at. */
+async function storeTenantFiles(next: Record<string, any>): Promise<string[]> {
+  const files = TENANT_HEAVY_COLUMNS
+    .filter((col) => typeof next[col] === "string" && next[col].startsWith("data:"))
+    .map((col) => ({ col, ...readTenantFile(next[col]) }));
+  const saved: string[] = [];
+  for (const { col, mime, ext, bytes } of files) {
+    const path = `${currentPg()}/${crypto.randomUUID()}.${ext}`;
+    const { error } = await rootDb.storage.from(TENANT_FILE_BUCKET)
+      .upload(path, bytes, { contentType: mime, upsert: false });
+    if (error) {
+      console.error("Tenant file upload failed:", error);
+      await removeTenantFiles(saved);
+      throw new HttpError("Could not save the photo or ID. Please try again.", 500);
+    }
+    next[col] = FILE_PREFIX + path;
+    saved.push(next[col]);
+  }
+  return saved;
+}
+
+/** Only ever touches files in this PG's own folder. */
+function tenantFilePaths(values: unknown[]): string[] {
+  const own = `${FILE_PREFIX}${currentPg()}/`;
+  return values
+    .filter((v): v is string => typeof v === "string" && v.startsWith(own))
+    .map((v) => v.slice(FILE_PREFIX.length));
+}
+
+async function removeTenantFiles(values: unknown[]): Promise<void> {
+  const paths = tenantFilePaths(values);
+  if (!paths.length) return;
+  const { error } = await rootDb.storage.from(TENANT_FILE_BUCKET).remove(paths);
+  if (error) console.error("Tenant files not removed:", error);
+}
+
+/** The same rows, with a link that works for an hour in place of each stored file. */
+async function withFileLinks<T extends Record<string, any>>(rows: T[]): Promise<T[]> {
+  const paths = tenantFilePaths(rows.flatMap((r) => TENANT_HEAVY_COLUMNS.map((c) => r[c])));
+  if (!paths.length) return rows;
+  const { data, error } = await rootDb.storage.from(TENANT_FILE_BUCKET).createSignedUrls(paths, FILE_LINK_SECONDS);
+  if (error) throw new HttpError("Could not open the photos and IDs. Please try again.", 500);
+  const links = new Map((data || []).map((d: any) => [FILE_PREFIX + d.path, d.signedUrl || null]));
+  return rows.map((r) => {
+    const out: Record<string, any> = { ...r };
+    for (const c of TENANT_HEAVY_COLUMNS) if (links.has(out[c])) out[c] = links.get(out[c]);
+    return out as T;
+  });
+}
+
 // Inserts a payment and marks this month's rent as Paid once the month is fully covered.
 async function insertPaymentForTenant(
   tenantRow: any,
@@ -1021,7 +1090,7 @@ async function handleRequest(req: Request): Promise<Response> {
           .maybeSingle();
         if (error) throw new HttpError(error.message, 500);
         if (!data) return json({ found: false }, 404);
-        return json({ found: true, access: "full", tenant: data });
+        return json({ found: true, access: "full", tenant: (await withFileLinks([data as any]))[0] });
       }
 
       if (room && phoneDigits.length === 10) {
@@ -1205,6 +1274,7 @@ async function handleRequest(req: Request): Promise<Response> {
 
       const nowIso = new Date().toISOString();
       next.application_submitted_at = nowIso;
+      const newFiles = await storeTenantFiles(next);
 
       if (existing) {
         let update = supabaseAdmin.from("tenants").update(next)
@@ -1216,7 +1286,11 @@ async function handleRequest(req: Request): Promise<Response> {
         const { data: updated, error: updErr } = await update
           .select("id, name, roomNumber, application_status, application_submitted_at")
           .maybeSingle();
-        if (updErr || !updated) throw new HttpError("Could not save KYC. Refresh and confirm your details.", 409);
+        if (updErr || !updated) {
+          await removeTenantFiles(newFiles);
+          throw new HttpError("Could not save KYC. Refresh and confirm your details.", 409);
+        }
+        await removeTenantFiles(TENANT_HEAVY_COLUMNS.filter((c) => existing[c] !== next[c]).map((c) => existing[c]));
         await prepareResident(input.email);
         return json({ ok: true, mode: "updated", access, tenant: updated });
       }
@@ -1236,7 +1310,10 @@ async function handleRequest(req: Request): Promise<Response> {
         })
         .select("id, name, roomNumber, application_status, application_submitted_at")
         .single();
-      if (insErr) throw new HttpError(insErr.message, 500);
+      if (insErr) {
+        await removeTenantFiles(newFiles);
+        throw new HttpError(insErr.message, 500);
+      }
       await prepareResident(input.email);
       return json({ ok: true, mode: "created", access, tenant: inserted }, 201);
     }
@@ -2075,7 +2152,7 @@ async function handleRequest(req: Request): Promise<Response> {
           .neq("photo", "");
         if (error) throw new HttpError(error.message, 500);
         const photos: Record<string, string> = {};
-        for (const r of data || []) photos[String((r as any).id)] = (r as any).photo;
+        for (const r of await withFileLinks(data || [])) photos[String((r as any).id)] = (r as any).photo;
         return json({ data: photos });
       }
 
@@ -2088,7 +2165,7 @@ async function handleRequest(req: Request): Promise<Response> {
           .maybeSingle();
         if (error) throw new HttpError(error.message, 500);
         if (!data) throw new HttpError("Tenant not found.", 404);
-        return json({ data });
+        return json({ data: (await withFileLinks([data as any]))[0] });
       }
 
       const waiverMatch = path.match(/^\/admin\/tenants\/(\d+)\/waive-rent$/);
@@ -2457,6 +2534,7 @@ async function handleRequest(req: Request): Promise<Response> {
           if (!deleted || deleted.length === 0) {
             throw new HttpError("Tenant not found.", 404);
           }
+          await removeTenantFiles(TENANT_HEAVY_COLUMNS.map((c) => existing[c]));
           await recomputeRoomOccupancy(existing.roomNumber);
           return json({ deleted: deleted[0] });
         }
