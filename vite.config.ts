@@ -5,6 +5,17 @@ import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, '.', '');
+  const demo = env.VITE_DEMO === '1';
+  const here = (file: string) => path.resolve(__dirname, file);
+  // The demo build runs the server in the browser with these stand-ins. See demo/README.md.
+  const demoAlias = [
+    { find: 'pg-api-server', replacement: here('supabase/functions/pg-api/index.ts') },
+    { find: /^@workos-inc\/authkit-react$/, replacement: here('demo/authkit.tsx') },
+    { find: /^npm:@supabase\/supabase-js.*$/, replacement: here('demo/db.ts') },
+    { find: /^npm:jose.*$/, replacement: here('demo/jose.ts') },
+    { find: /^jsr:.*$/, replacement: here('demo/deno.ts') },
+    { find: /^node:async_hooks$/, replacement: here('demo/scope-storage.ts') },
+  ];
   return {
     server: {
       port: 3000,
@@ -17,11 +28,17 @@ export default defineConfig(({ mode }) => {
         },
       },
     },
-    plugins: [react(), tailwindcss()],
-    resolve: {
-      alias: {
-        '@': path.resolve(__dirname, '.'),
+    plugins: [
+      react(),
+      tailwindcss(),
+      demo && {
+        name: 'demo-not-in-search',
+        transformIndexHtml: () => [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex' }, injectTo: 'head' as const }],
       },
+    ],
+    define: { __DEMO__: JSON.stringify(demo) },
+    resolve: {
+      alias: [...(demo ? demoAlias : []), { find: '@', replacement: here('.') }],
     },
     build: {
       // Raise the warning threshold — our bundles are intentionally sizeable.
@@ -31,7 +48,7 @@ export default defineConfig(({ mode }) => {
           // Split heavy third-party libraries into separate cacheable chunks.
           manualChunks: {
             'react-vendor': ['react', 'react-dom', 'react-router-dom'],
-            'workos': ['@workos-inc/authkit-react'],
+            ...(demo ? {} : { 'workos': ['@workos-inc/authkit-react'] }),
             // Charts and PDF libraries are left out on purpose: they now load only
             // with the screen or button that needs them, not at start-up.
             'capacitor': [

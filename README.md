@@ -11,7 +11,7 @@ Rent, rooms, tenants, dues, invoices and KYC for PG owners. One app, many PGs, e
 
 ## What doesn't exist yet
 
-- **It isn't running anywhere.** It needs its own Supabase, WorkOS and Vercel projects before any real owner or tenant uses it.
+- **No real owner or tenant can use it yet.** Only the made-up-data demo (`VITE_DEMO=1`, see `demo/README.md`) is meant for the web so far. Real use needs KirayePay's own Supabase and WorkOS projects.
 - It has been tested with made-up data on a local Postgres and stand-in sign-in, not on real Supabase or WorkOS.
 - Subscription charging: a PG has a `plan_status`, but there is no price, trial length or payment provider.
 - Adding a caretaker from the app, a sales page and the Android project.

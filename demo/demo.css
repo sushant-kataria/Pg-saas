@@ -1,0 +1,9 @@
+:root { --demo-bar: 36px; }
+.demo-bar {
+  height: var(--demo-bar); padding: 0 10px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: #1f2937; color: #fff; font-size: 12px; line-height: 1.2;
+}
+.demo-bar button { text-decoration: underline; white-space: nowrap; min-height: 36px; }
+/* The app's full-height screens make room for the bar. */
+.demo-bar ~ .h-dvh, .demo-bar ~ * .h-dvh, .demo-bar ~ .h-dvh.overflow-hidden { height: calc(100dvh - var(--demo-bar)); }
+@media (min-width: 768px) { .owner aside.fixed { top: var(--demo-bar); } }

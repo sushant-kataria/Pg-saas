@@ -44,10 +44,10 @@ export async function apiRequest<T = any>(
     headers['x-workos-token'] = token;
   }
 
-  const res = await fetch(`${PG_API_BASE}${path}`, {
-    ...rest,
-    headers,
-  });
+  // The demo build answers in the browser and calls no server. See demo/README.md.
+  const res = __DEMO__
+    ? await (await import('../demo/server')).handle(path, { ...rest, headers })
+    : await fetch(`${PG_API_BASE}${path}`, { ...rest, headers });
 
   const text = await res.text();
   let parsed: any = null;
