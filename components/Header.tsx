@@ -54,7 +54,7 @@ const Header: React.FC<HeaderProps> = ({ onOpenAi }) => {
     // If Tenant: show tenant-specific notifications (resolved complaints, payment receipts)
     if (role === 'tenant') {
       const userEmail = (user?.email || localStorage.getItem('pg_user_email') || '').toLowerCase().trim();
-      const myTenant = allTenants.find(t => t.email?.toLowerCase().trim() === userEmail || t.auth_user_id === user?.id);
+      const myTenant = allTenants.find(t => t.email?.toLowerCase().trim() === userEmail);
       
       if (myTenant) {
         // 1. Resolved Complaints

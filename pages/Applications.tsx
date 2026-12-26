@@ -1,5 +1,5 @@
 import { PG_NAME } from '../lib/brand';
-import { DepositMethod } from '../components/SecurityDeposit';
+import { DepositFields } from '../components/SecurityDeposit';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FileText,
@@ -26,6 +26,7 @@ import { useAuth } from '../context/AuthContext';
 import {
   approveCloudTenant,
   buildApplicationFormLink,
+  buildPgFormLink,
   ensureTenantApplicationLink,
   listAllApplications,
   rejectCloudTenant,
@@ -39,7 +40,7 @@ import { Tenant } from '../types';
 import { apiRequest } from '../lib/api';
 import { resolveTenantFile } from '../lib/tenantFiles';
 import { useTenantPhotos } from '../lib/tenantPhotos';
-import { DEFAULT_RENT_RATES, RentChoice, RentRates, finalRent, loadRentRates, rentPayload } from '../lib/rent';
+import { NO_RATES, compareRoomNumbers, RentChoice, RentRates, finalRent, loadRentRates, rentPayload } from '../lib/rent';
 import RentFields from '../components/RentFields';
 import { confirmDialog } from '../lib/toast';
 import { hasSubmittedKyc } from '../supabase/functions/pg-api/kyc';
@@ -58,22 +59,23 @@ const tabOf = (t: CloudTenant): FilterTab => {
 };
 
 const Applications: React.FC = () => {
-  const { user, isDemo } = useAuth();
+  const { user, isDemo, pg } = useAuth();
   const [rows, setRows] = useState<CloudTenant[]>([]);
   const [loading, setLoading] = useState(true);
   const [allotFor, setAllotFor] = useState<CloudTenant | null>(null);
   const [depositMethod, setDepositMethod] = useState('');
+  const [depositAmount, setDepositAmount] = useState('0');
   const needsDeposit = !!allotFor && !allotFor.approved_at &&
     (allotFor.application_status === 'pending' || allotFor.application_status === 'rejected');
   const [roomNumber, setRoomNumber] = useState('');
-  const [rentAmount, setRentAmount] = useState('6500');
-  const [rates, setRates] = useState<RentRates>(DEFAULT_RENT_RATES);
+  const [rates, setRates] = useState<RentRates>(NO_RATES);
   const [rentChoice, setRentChoice] = useState<RentChoice>({ occupancy: 'bed', usesGeyser: false, customRent: '' });
   const [roomTypes, setRoomTypes] = useState<Record<string, string>>({});
+  const roomNumbers = Object.keys(roomTypes).sort(compareRoomNumbers);
 
   useEffect(() => {
     if (!allotFor) return;
-    loadRentRates().then(setRates);
+    loadRentRates().then((r) => { setRates(r); setDepositAmount(String(r.deposit)); }).catch(() => undefined);
     setRentChoice({ occupancy: 'bed', usesGeyser: false, customRent: '' });
     apiRequest<{ data: any[] }>('/admin/table?name=rooms')
       .then((res) =>
@@ -83,7 +85,7 @@ const Applications: React.FC = () => {
   }, [allotFor]);
 
   const allotRoomType = roomTypes[roomNumber.trim()];
-  const allotRent = finalRent(allotRoomType, rentChoice, rates) ?? (Number(rentAmount) || 0);
+  const allotRent = finalRent(allotRoomType, rentChoice, rates) ?? 0;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -201,7 +203,8 @@ const Applications: React.FC = () => {
   ).filter((item) => item.id === 'active' || item.id === 'pending' || item.id === 'past' || tabCounts[item.id] > 0 || tab === item.id);
 
   const copyGeneralLink = async () => {
-    const url = buildApplicationFormLink();
+    if (!pg) return;
+    const url = buildPgFormLink(pg.publicCode);
     await navigator.clipboard.writeText(url);
     setCopiedId('general');
     setTimeout(() => setCopiedId(null), 2000);
@@ -277,7 +280,7 @@ const Applications: React.FC = () => {
         allotRent,
         user.id,
         allotRoomType ? rentPayload(rentChoice) : undefined,
-        needsDeposit ? depositMethod : undefined
+        needsDeposit ? { depositAmount: Number(depositAmount) || 0, depositMethod } : undefined
       );
       setAllotFor(null);
       setRoomNumber('');
@@ -505,7 +508,6 @@ const Applications: React.FC = () => {
                           onClick={() => {
                             setDepositMethod(''); setAllotFor(row);
                             setRoomNumber(room || '');
-                            setRentAmount(String(row.rentAmount || 6500));
                           }}
                         >
                           Approve
@@ -612,7 +614,6 @@ const Applications: React.FC = () => {
                                 onClick={() => {
                                   setDepositMethod(''); setAllotFor(row);
                                   setRoomNumber(room || '');
-                                  setRentAmount(String(row.rentAmount || 6500));
                                 }}
                               >
                                 Approve
@@ -661,26 +662,21 @@ const Applications: React.FC = () => {
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label>Room number</Label>
-                  <Input value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} placeholder="e.g. 101" />
+                  <select value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)}
+                    className="w-full h-11 rounded-xl border border-border bg-background px-3 text-base">
+                    <option value="">Pick a room</option>
+                    {roomNumbers.map((n) => <option key={n} value={n}>{n} ({roomTypes[n]})</option>)}
+                  </select>
+                  {roomNumbers.length === 0 && <p className="text-xs text-muted-foreground">Add your rooms first, on the Rooms page.</p>}
                 </div>
-                {needsDeposit && <DepositMethod value={depositMethod} onChange={setDepositMethod}/>}
+                {needsDeposit && <DepositFields amount={depositAmount} onAmount={setDepositAmount} method={depositMethod} onMethod={setDepositMethod}/>}
                 {allotRoomType ? (
                   <RentFields roomType={allotRoomType} value={rentChoice} onChange={setRentChoice} rates={rates} />
-                ) : (
-                  <div className="space-y-2">
-                    <Label>Monthly rent (₹)</Label>
-                    <Input type="number" min={1} value={rentAmount} onChange={(e) => setRentAmount(e.target.value)} />
-                    {roomNumber.trim() && (
-                      <p className="text-xs text-muted-foreground">
-                        Room {roomNumber.trim()} isn't in your room list, so enter the rent by hand.
-                      </p>
-                    )}
-                  </div>
-                )}
+                ) : null}
                 {error && <p className="text-sm text-destructive">{error}</p>}
                 <div className="flex justify-end gap-2">
                   <Button variant="outline" onClick={() => setAllotFor(null)}>Cancel</Button>
-                  <Button onClick={handleAllot} disabled={busy || (needsDeposit && !depositMethod)}>
+                  <Button onClick={handleAllot} disabled={busy || !roomNumber || (needsDeposit && Number(depositAmount) > 0 && !depositMethod)}>
                     {busy && <Loader2 className="size-4 animate-spin" />}
                     Approve & assign room
                   </Button>

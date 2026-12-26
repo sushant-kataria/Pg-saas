@@ -55,6 +55,14 @@ export function rentSchedule(tenant: Tenant, payments: Payment[], today: string,
   if (months?.length) {
     const ordered = [...months].sort((a, b) => a.month.localeCompare(b.month));
     let cycle = '', next = joined;
+    // The bills can start later than the stay, for someone who was already living here when the
+    // PG was set up. Their joining day still sets the first due day, in the first billed month.
+    const firstMonth = ordered[0].month;
+    if (!fixed && joined && joined < firstMonth + '-01') {
+      const [year, month] = firstMonth.split('-').map(Number);
+      const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      next = firstMonth + '-' + String(Math.min(Number(joined.slice(8)), last)).padStart(2, '0');
+    }
     const dueFor = (month: string) => {
       const first = month + '-01';
       return fixed || !next || next < first ? first : next;

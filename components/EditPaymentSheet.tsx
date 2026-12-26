@@ -12,7 +12,7 @@ import { apiRequest, invalidateTables } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { toast } from '../lib/toast';
 
-const PAYMENT_MODES = ['UPI (YES BANK)', 'UPI (SBI)', 'Cash', 'UPI', 'Bank Transfer', 'Card'];
+const PAYMENT_MODES = ['UPI', 'Cash', 'Bank Transfer', 'Card', 'Cheque'];
 const PAYMENT_TYPES: Payment['type'][] = ['Rent', 'Security Deposit', 'Bill', 'Other'];
 
 const monthLabel = (ym?: string | null) => {

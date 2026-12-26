@@ -1,14 +1,15 @@
+import { indiaMonth } from '../supabase/functions/pg-api/dates';
 import { mobileKey } from '../supabase/functions/pg-api/kyc';
 import { toast } from '../lib/toast';
 import { getDemoTableData } from '../lib/demoData';
-import { DepositMethod } from './SecurityDeposit';
+import { DepositFields } from './SecurityDeposit';
 import React, { useState, useEffect } from 'react';
 import { X, Save, Loader2, User, Phone, Mail, Home, Calendar, IndianRupee } from 'lucide-react';
 import { RoomStatus, Room } from '../types';
 import { trackEvent } from '../lib/analytics';
 import { apiRequest, invalidateTables } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { DEFAULT_RENT_RATES, RentChoice, RentRates, finalRent, loadRentRates, rentPayload } from '../lib/rent';
+import { NO_RATES, canTakeWhole, compareRoomNumbers, findRoomType, RentChoice, RentRates, finalRent, loadRentRates, rentPayload } from '../lib/rent';
 import RentFields from './RentFields';
 
 interface AddTenantModalProps {
@@ -20,11 +21,13 @@ interface AddTenantModalProps {
 const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initialRoom }) => {
   const { user, isDemo } = useAuth();
   const [depositMethod, setDepositMethod] = useState('');
+  const [depositAmount, setDepositAmount] = useState('0');
+  const [rentFrom, setRentFrom] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [availableRooms, setAvailableRooms] = useState<Room[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [error, setError] = useState('');
-  const [rates, setRates] = useState<RentRates>(DEFAULT_RENT_RATES);
+  const [rates, setRates] = useState<RentRates>(NO_RATES);
   const [rentChoice, setRentChoice] = useState<RentChoice>({ occupancy: 'bed', usesGeyser: false, customRent: '' });
 
   const [formData, setFormData] = useState({
@@ -39,8 +42,9 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
   useEffect(() => {
     if (isOpen) {
       setDepositMethod('');
+      setRentFrom('');
       fetchRooms();
-      if (!isDemo) loadRentRates().then(setRates);
+      if (!isDemo) loadRentRates().then((r) => { setRates(r); setDepositAmount(String(r.deposit)); }).catch((err) => setError(err?.message || 'Could not load your rent rates.'));
       setRentChoice({ occupancy: 'bed', usesGeyser: false, customRent: '' });
       setFormData({
         name: '',
@@ -71,7 +75,7 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
           capacity: r.capacity || 1,
           currentOccupancy: r.current_occupancy || 0,
         }))
-        .sort((a, b) => String(a.number).localeCompare(String(b.number)));
+        .sort((a, b) => compareRoomNumbers(a.number, b.number));
 
       const filtered = mappedRooms.filter((r) => {
         const hasSpace = r.currentOccupancy < r.capacity;
@@ -89,6 +93,9 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
   };
 
   if (!isOpen) return null;
+
+  const thisMonth = indiaMonth();
+  const joinedEarlier = !!formData.joinDate && formData.joinDate.slice(0, 7) < thisMonth;
 
   const selectedRoomType = availableRooms.find((r) => String(r.number) === String(formData.roomNumber))?.type;
 
@@ -117,7 +124,9 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
       await apiRequest('/admin/tenants', {
         method: 'POST',
         body: JSON.stringify({
-          depositMethod,
+          depositAmount: Number(depositAmount) || 0,
+          ...(Number(depositAmount) > 0 ? { depositMethod } : {}),
+          ...(joinedEarlier && rentFrom ? { rentFromMonth: rentFrom } : {}),
           name: formData.name.trim(),
           roomNumber: formData.roomNumber || null,
           phone,
@@ -172,7 +181,7 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
               value={formData.name}
               onChange={e => setFormData({...formData, name: e.target.value})}
               className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-              placeholder="John Doe"
+              placeholder="Name as on their ID"
             />
           </div>
 
@@ -187,7 +196,7 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
               value={formData.email}
               onChange={e => setFormData({...formData, email: e.target.value})}
               className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-              placeholder="john@example.com"
+              placeholder="name@example.com"
             />
           </div>
 
@@ -203,7 +212,7 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
               value={formData.phone}
               onChange={e => setFormData({...formData, phone: e.target.value})}
               className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-              placeholder="9876543210"
+              placeholder="10-digit mobile"
               maxLength={20}
             />
             <p className="text-xs text-muted-foreground">
@@ -224,7 +233,7 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
                 onChange={e => {
                   const selectedRoom = availableRooms.find(r => String(r.number) === e.target.value);
                   setFormData({ ...formData, roomNumber: e.target.value });
-                  if (selectedRoom && selectedRoom.type !== 'Double') {
+                  if (selectedRoom && !canTakeWhole(findRoomType(rates.types, selectedRoom.type))) {
                     setRentChoice({ ...rentChoice, occupancy: 'bed' });
                   }
                 }}
@@ -238,7 +247,7 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
                 ) : (
                   availableRooms.map(room => (
                     <option key={room.id} value={room.number}>
-                      #{room.number} ({room.currentOccupancy}/{room.capacity})
+                      {room.number} · {room.type} ({room.currentOccupancy}/{room.capacity})
                     </option>
                   ))
                 )}
@@ -266,6 +275,22 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
             />
           </div>
 
+          {joinedEarlier && (
+            <div className="space-y-2">
+              <label htmlFor="rent-from" className="text-xs font-medium text-muted-foreground">Count rent here from</label>
+              <input
+                id="rent-from"
+                type="month"
+                min={formData.joinDate.slice(0, 7)}
+                max={thisMonth}
+                value={rentFrom || thisMonth}
+                onChange={e => setRentFrom(e.target.value)}
+                className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
+              />
+              <p className="text-xs text-muted-foreground">Earlier months are not charged. Leave it as it is if older rent is already settled.</p>
+            </div>
+          )}
+
           {/* Error */}
           {error && (
             <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-xs text-destructive">
@@ -273,7 +298,7 @@ const AddTenantModal: React.FC<AddTenantModalProps> = ({ isOpen, onClose, initia
             </div>
           )}
 
-          <DepositMethod value={depositMethod} onChange={setDepositMethod}/>
+          <DepositFields amount={depositAmount} onAmount={setDepositAmount} method={depositMethod} onMethod={setDepositMethod}/>
           {/* Submit */}
           <button 
             type="submit" 

@@ -1,5 +1,5 @@
 import React from 'react';
-import { RentChoice, RentRates, describeRent, finalRent } from '../lib/rent';
+import { RentChoice, RentRates, canTakeWhole, describeRent, finalRent, findRoomType } from '../lib/rent';
 
 interface RentFieldsProps {
   roomType?: string | null;
@@ -9,10 +9,11 @@ interface RentFieldsProps {
 }
 
 /**
- * Bed or whole room (double rooms only), geyser yes/no, and an optional custom rent.
+ * Bed or whole room (where the PG offers it), geyser yes/no, and an optional custom rent.
  * Shows the rent these work out to.
  */
 const RentFields: React.FC<RentFieldsProps> = ({ roomType, value, onChange, rates }) => {
+  const type = findRoomType(rates.types, roomType);
   const rent = finalRent(roomType, value, rates);
   const custom = value.customRent.trim() !== '';
   const inputClass =
@@ -20,7 +21,7 @@ const RentFields: React.FC<RentFieldsProps> = ({ roomType, value, onChange, rate
 
   return (
     <div className="p-3 rounded-lg border border-border bg-secondary/20 space-y-2.5">
-      {roomType === 'Double' && (
+      {type && canTakeWhole(type) && (
         <div className="grid grid-cols-2 gap-2">
           {(['bed', 'whole_room'] as const).map((occ) => (
             <button
@@ -31,20 +32,20 @@ const RentFields: React.FC<RentFieldsProps> = ({ roomType, value, onChange, rate
                 value.occupancy === occ ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground'
               }`}
             >
-              {occ === 'bed' ? `One bed (₹${rates.doubleBed.toLocaleString('en-IN')})` : `Whole room (₹${rates.doubleWhole.toLocaleString('en-IN')})`}
+              {occ === 'bed' ? `One bed (₹${type.bedRent.toLocaleString('en-IN')})` : `Whole room (₹${(type.wholeRent ?? 0).toLocaleString('en-IN')})`}
             </button>
           ))}
         </div>
       )}
 
-      <label className="flex items-center gap-2 text-sm">
+      {(rates.geyser > 0 || value.usesGeyser) && <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
           checked={value.usesGeyser}
           onChange={(e) => onChange({ ...value, usesGeyser: e.target.checked })}
         />
         Uses geyser (+₹{rates.geyser.toLocaleString('en-IN')})
-      </label>
+      </label>}
 
       <div className="flex items-center justify-between gap-2">
         <div>

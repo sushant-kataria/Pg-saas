@@ -13,14 +13,12 @@ import {
 import { apiRequest, invalidateTables } from '../lib/api';
 import { toast } from '../lib/toast';
 
-export type RegisterFilter = 'All' | 'Paid' | 'Pending' | 'Vacant' | 'Cash' | 'YB' | 'SBI';
+export type RegisterFilter = 'All' | 'Paid' | 'Pending' | 'Vacant' | 'Cash' | 'UPI' | 'Bank Transfer';
 
 interface MonthStats {
   totalPaid: number;
   cash: number;
-  yb: number;
-  sbi: number;
-  otherUpi: number;
+  other: number;
   totalPending: number;
   pendingCount: number;
 }
@@ -48,8 +46,8 @@ const FILTERS: { value: RegisterFilter; label: string }[] = [
   { value: 'Pending', label: 'Due' },
   { value: 'Paid', label: 'Paid' },
   { value: 'Cash', label: 'Cash' },
-  { value: 'YB', label: 'YES Bank' },
-  { value: 'SBI', label: 'SBI' },
+  { value: 'UPI', label: 'UPI' },
+  { value: 'Bank Transfer', label: 'Bank transfer' },
   { value: 'Vacant', label: 'Vacant' },
 ];
 
@@ -61,8 +59,6 @@ const shortDay = (iso: string) => {
 };
 
 const modeLabel = (method: string) => {
-  if (method === 'UPI (YES BANK)') return 'YES Bank';
-  if (method === 'UPI (SBI)') return 'SBI';
   return method || '';
 };
 
@@ -84,7 +80,7 @@ function describe(row: RegisterRow, unpaidShared: Set<string>): { detail: string
   if (row.installments.length > 1) {
     detail = `${row.installments.map(rupees).join(' + ')} · ${row.dates.join(', ')}`;
   } else if (row.paidAmount > 0) {
-    detail = [`Paid ${rupees(row.paidAmount)}`, row.dates[0], row.modes[0] === 'YB' ? 'YES Bank' : row.modes[0]]
+    detail = [`Paid ${rupees(row.paidAmount)}`, row.dates[0], row.modes[0]]
       .filter(Boolean)
       .join(' · ');
   } else if (row.tenant?.followup_label) {
@@ -104,8 +100,9 @@ function describe(row: RegisterRow, unpaidShared: Set<string>): { detail: string
 
 const FLOOR_NAMES = ['Ground floor', 'First floor', 'Second floor', 'Third floor', 'Fourth floor', 'Fifth floor'];
 const floorName = (floor: unknown) => {
-  const n = Number(floor);
-  if (!Number.isFinite(n) || n < 0) return '';
+  const text = String(floor ?? '').trim();
+  if (!/^\d+$/.test(text)) return text;
+  const n = Number(text);
   return FLOOR_NAMES[n] || `Floor ${n}`;
 };
 
@@ -168,8 +165,6 @@ const RegisterPhoneView: React.FC<Props> = ({
     }
   };
 
-  const upiTotal = stats.yb + stats.sbi + stats.otherUpi;
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
@@ -212,7 +207,7 @@ const RegisterPhoneView: React.FC<Props> = ({
       </button>
       <div className="paper split">
         <div><small>Cash</small><b>{rupees(stats.cash)}</b></div>
-        <div><small>UPI</small><b>{rupees(upiTotal)}</b></div>
+        <div><small>UPI and bank</small><b>{rupees(stats.other)}</b></div>
       </div>
       <label className="flex items-center gap-2.5 h-13 rounded-full bg-card border border-border px-4">
         <Search className="size-5 text-muted-foreground shrink-0" aria-hidden="true" />

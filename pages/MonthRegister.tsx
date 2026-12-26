@@ -1,3 +1,4 @@
+import { compareRoomNumbers } from '../lib/rent';
 import React, { useMemo, useState, useEffect } from 'react';
 import {
   BookOpen, Calendar, Search, IndianRupee, CheckCircle2, AlertCircle,
@@ -66,8 +67,6 @@ const formatShortDate = (isoDate: string) => {
 const formatRegisterMode = (method: string) => {
   const m = (method || '').trim();
   if (!m) return '—';
-  if (m === 'UPI (YES BANK)') return 'YB';
-  if (m === 'UPI (SBI)') return 'SBI';
   return m;
 };
 
@@ -103,7 +102,7 @@ const MonthRegister: React.FC = () => {
 
   const [selectedMonth, setSelectedMonth] = useState<string>('');
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Paid' | 'Pending' | 'Vacant' | 'Cash' | 'YB' | 'SBI'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Paid' | 'Pending' | 'Vacant' | 'Cash' | 'UPI' | 'Bank Transfer'>('All');
   const [viewingTenant, setViewingTenant] = useState<Tenant | null>(null);
   const [viewingRoom, setViewingRoom] = useState<Room | null>(null);
   const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
@@ -124,12 +123,7 @@ const MonthRegister: React.FC = () => {
   );
 
   const registerRows = useMemo<RegisterRow[]>(() => {
-    const sortedRooms = [...rooms].sort((a, b) => {
-      const na = parseInt(String(a.number || '0'), 10);
-      const nb = parseInt(String(b.number || '0'), 10);
-      if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) return na - nb;
-      return String(a.number || '').localeCompare(String(b.number || ''));
-    });
+    const sortedRooms = [...rooms].sort((a, b) => compareRoomNumbers(a.number, b.number));
 
     const monthHist = roomHistory.filter(
       (h) =>
@@ -311,9 +305,7 @@ const MonthRegister: React.FC = () => {
       // Add empty/full-room spacer rows to match physical register layout
       const occupiedCount = nonTransferSeeds.length;
       const isFullDoubleByOne =
-        cap === 2 &&
-        occupiedCount === 1 &&
-        (room.status === 'Occupied' || nonTransferSeeds[0]?.expectedRent >= 7500);
+        cap > 1 && occupiedCount === 1 && nonTransferSeeds[0]?.tenant?.occupancy === 'whole_room';
 
       if (isFullDoubleByOne) {
         rows.push({
@@ -332,7 +324,7 @@ const MonthRegister: React.FC = () => {
           balanceSummary: null,
           installments: [],
           modes: [],
-          notes: ['Double room occupied by single tenant (No vacant bed)'],
+          notes: ['One tenant has the whole room (no vacant bed)'],
           rowKind: 'full_double_spacer',
           isLeftTenant: false,
         });
@@ -428,10 +420,10 @@ const MonthRegister: React.FC = () => {
           return row.rowKind === 'vacant';
         case 'Cash':
           return row.modes.includes('Cash');
-        case 'YB':
-          return row.modes.includes('YB');
-        case 'SBI':
-          return row.modes.includes('SBI');
+        case 'UPI':
+          return row.modes.includes('UPI');
+        case 'Bank Transfer':
+          return row.modes.includes('Bank Transfer');
         default:
           return true;
       }
@@ -443,19 +435,13 @@ const MonthRegister: React.FC = () => {
     const cash = monthPayments
       .filter((p) => p.method === 'Cash')
       .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    const yb = monthPayments
-      .filter((p) => p.method === 'UPI (YES BANK)')
-      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    const sbi = monthPayments
-      .filter((p) => p.method === 'UPI (SBI)')
-      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
-    const otherUpi = totalPaid - cash - yb - sbi;
+    const other = totalPaid - cash;
     const totalPending = registerRows
       .filter((r) => r.rowKind === 'tenant')
       .reduce((s, r) => s + r.balance, 0);
     const pendingCount = registerRows.filter((r) => r.rowKind === 'tenant' && r.balance > 0).length;
 
-    return { totalPaid, cash, yb, sbi, otherUpi, totalPending, pendingCount };
+    return { totalPaid, cash, other, totalPending, pendingCount };
   }, [monthPayments, registerRows]);
 
   if (loading) {
@@ -573,13 +559,13 @@ const MonthRegister: React.FC = () => {
 
         <div className="p-3.5 rounded-xl bg-card border border-border shadow-sm">
           <p className="text-xs font-semibold tracking-wider text-muted-foreground">
-            UPI Transfers (YB / SBI)
+            UPI, bank and card
           </p>
           <p className="text-lg sm:text-xl font-semibold font-mono text-foreground mt-1">
-            ₹{(monthStats.yb + monthStats.sbi + monthStats.otherUpi).toLocaleString()}
+            ₹{monthStats.other.toLocaleString()}
           </p>
           <p className="text-xs text-muted-foreground font-mono mt-0.5">
-            YB: ₹{monthStats.yb.toLocaleString()} • SBI: ₹{monthStats.sbi.toLocaleString()}
+            Everything not paid in cash
           </p>
         </div>
 
@@ -611,7 +597,7 @@ const MonthRegister: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-1.5">
             <Filter className="size-3.5 text-muted-foreground mr-1 hidden sm:inline" />
-            {(['All', 'Paid', 'Pending', 'Cash', 'YB', 'SBI', 'Vacant'] as const).map((f) => (
+            {(['All', 'Paid', 'Pending', 'Cash', 'UPI', 'Bank Transfer', 'Vacant'] as const).map((f) => (
               <button
                 key={f}
                 type="button"
@@ -622,7 +608,7 @@ const MonthRegister: React.FC = () => {
                     : 'bg-background text-muted-foreground border-border hover:text-foreground'
                 }`}
               >
-                {f}
+                {f === 'Bank Transfer' ? 'Bank transfer' : f === 'Pending' ? 'Due' : f}
               </button>
             ))}
           </div>

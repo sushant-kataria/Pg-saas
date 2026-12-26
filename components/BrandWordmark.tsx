@@ -1,33 +1,15 @@
-import { APP_NAME } from '../lib/brand';
 import React from 'react';
+import { APP_NAME } from '../lib/brand';
 import { cn } from '@/lib/utils';
-import BrandMark from './BrandMark';
 
-interface BrandWordmarkProps {
-  className?: string;
-  markClassName?: string;
-  textClassName?: string;
-  inverted?: boolean;
-}
-
-const BrandWordmark: React.FC<BrandWordmarkProps> = ({
-  className,
-  markClassName,
-  textClassName,
-  inverted,
-}) => {
+/** KirayePay's symbol and name together. Set the height with className. */
+const BrandWordmark: React.FC<{ className?: string; inverted?: boolean }> = ({ className, inverted }) => {
+  const size = cn('h-11 w-auto', className);
+  if (inverted) return <img src="/logo-white.svg" alt={APP_NAME} className={size} />;
   return (
-    <span className={cn('inline-flex items-center gap-1.5 bg-transparent', className)}>
-      <BrandMark inverted={inverted} className={cn('size-[3.75rem]', markClassName)} />
-      <span
-        className={cn(
-          'font-brand text-[1.65rem] leading-none tracking-wide',
-          inverted && 'text-white',
-          textClassName
-        )}
-      >
-        {APP_NAME}
-      </span>
+    <span className="inline-block">
+      <img src="/logo.svg" alt={APP_NAME} className={cn(size, 'dark:hidden')} />
+      <img src="/logo-dark.svg" alt={APP_NAME} className={cn(size, 'hidden dark:block')} />
     </span>
   );
 };

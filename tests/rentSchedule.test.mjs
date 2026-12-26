@@ -80,3 +80,12 @@ test('fixed tenants stay on the first of the month under the ledger rule', () =>
   assert.equal(result.due, '2026-12-01');
   assert.equal(result.overdueAmount, 3500);
 });
+
+test('someone who joined before the first billed month still pays on their joining day', () => {
+  const months = [{ month: '2026-12', expected: 6500, paid: 0, remainingDue: 6500 }];
+  const tenant = { ...resident, joinDate: '2026-11-05' };
+  assert.equal(rentSchedule(tenant, [], '2026-12-26', months).due, '2026-12-05');
+  assert.equal(rentSchedule({ ...tenant, due_on_first: true }, [], '2026-12-26', months).due, '2026-12-01');
+  assert.equal(rentSchedule({ ...tenant, joinDate: '2026-10-31' }, [], '2026-12-26',
+    [{ ...months[0], month: '2027-02' }]).due, '2027-02-28');
+});

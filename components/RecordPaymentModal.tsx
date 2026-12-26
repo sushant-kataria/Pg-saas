@@ -23,12 +23,11 @@ interface RecordPaymentModalProps {
 }
 
 const PAYMENT_MODES = [
-  'UPI (YES BANK)',
-  'UPI (SBI)',
-  'Cash',
   'UPI',
+  'Cash',
   'Bank Transfer',
   'Card',
+  'Cheque',
 ];
 
 const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
@@ -48,7 +47,7 @@ const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
   const [amount, setAmount] = useState<string>('');
   const [date, setDate] = useState<string>(today);
   const [billingMonth, setBillingMonth] = useState<string>(defaultMonth || currentYm);
-  const [method, setMethod] = useState<string>('UPI (YES BANK)');
+  const [method, setMethod] = useState<string>('UPI');
   const [type, setType] = useState<'Rent' | 'Security Deposit' | 'Bill' | 'Other'>('Rent');
   const [notes, setNotes] = useState<string>('');
   const [saving, setSaving] = useState(false);
@@ -66,7 +65,7 @@ const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
     setBillingMonth(defaultMonth || nowDate.slice(0, 7));
     setNotes('');
     setType('Rent');
-    setMethod('UPI (YES BANK)');
+    setMethod('UPI');
 
     if (preselectedTenant) {
       setSelectedTenantId(String(preselectedTenant.id || ''));

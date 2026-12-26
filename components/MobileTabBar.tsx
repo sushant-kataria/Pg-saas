@@ -14,6 +14,8 @@ import {
   FileWarning,
   Settings,
   Pin,
+  FileText,
+  ListChecks,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -33,6 +35,8 @@ const ITEMS: Item[] = [
   { key: 'payments', label: 'Payments', path: '/payments', icon: CreditCard },
   { key: 'register', label: 'Register', path: '/register', icon: BookOpen },
   { key: 'applications', label: 'Applications', path: '/applications', icon: Inbox },
+  { key: 'invoices', label: 'Invoices', path: '/invoices', icon: FileText },
+  { key: 'setup', label: 'Setup guide', path: '/setup', icon: ListChecks },
   { key: 'expenses', label: 'Expenses', path: '/expenses', icon: Receipt },
   { key: 'complaints', label: 'Complaints', path: '/complaints', icon: FileWarning },
   { key: 'settings', label: 'Settings', path: '/settings', icon: Settings },

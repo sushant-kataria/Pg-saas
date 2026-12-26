@@ -1,4 +1,3 @@
-import { PG_NAME } from '../lib/brand';
 import { mobileKey } from '../supabase/functions/pg-api/kyc';
 import React, { useEffect, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
@@ -54,6 +53,25 @@ const TenantApplicationForm: React.FC = () => {
   const [searchParams] = useSearchParams();
   const tokenParam = searchParams.get('token')?.trim() || '';
 
+  const pgCode = searchParams.get('pg')?.trim() || '';
+  // Whose form this is. A link with neither a PG code nor a personal token leads nowhere.
+  const [pgName, setFormPgName] = useState('');
+  const [linkError, setLinkError] = useState('');
+  useEffect(() => {
+    if (!tokenParam && !pgCode) {
+      setLinkError('This link is not complete. Please ask your PG for their form link.');
+      return;
+    }
+    apiRequest<{ found: boolean; pgName?: string }>(
+      tokenParam ? `/pg-name?token=${encodeURIComponent(tokenParam)}` : `/pg-name?pg=${encodeURIComponent(pgCode)}`,
+      { skipAuth: true }
+    )
+      .then((res) => {
+        if (res?.found && res.pgName) setFormPgName(res.pgName);
+        else setLinkError('This link is no longer valid. Please ask your PG for a new one.');
+      })
+      .catch(() => setError('Could not open this form. Check your connection and refresh the page.'));
+  }, [tokenParam, pgCode]);
   const [activeToken, setActiveToken] = useState(tokenParam);
   const [prefilling, setPrefilling] = useState(Boolean(tokenParam));
   const [lookupRoom, setLookupRoom] = useState('');
@@ -183,7 +201,7 @@ const TenantApplicationForm: React.FC = () => {
     setError('');
     try {
       const res = await apiRequest<{ found: boolean; tenant?: PrefillTenant }>(
-        `/application-form?room=${encodeURIComponent(lookupRoom.trim())}&phone=${encodeURIComponent(cleanPhone)}`,
+        `/application-form?pg=${encodeURIComponent(pgCode)}&room=${encodeURIComponent(lookupRoom.trim())}&phone=${encodeURIComponent(cleanPhone)}`,
         { skipAuth: true }
       );
       if (res?.found && res.tenant) {
@@ -306,6 +324,7 @@ const TenantApplicationForm: React.FC = () => {
         skipAuth: true,
         body: JSON.stringify({
           token: activeToken || undefined,
+          pg: pgCode || undefined,
           name: name.toUpperCase(),
           fatherName: fatherName.toUpperCase(),
           roomNumber: roomNumber.trim() || undefined,
@@ -348,11 +367,13 @@ const TenantApplicationForm: React.FC = () => {
             Resident Verification & Application Form
           </h1>
           <p className="mt-1 text-xs sm:text-sm text-muted-foreground">
-            {PG_NAME} resident KYC form. Uploaded images are compressed automatically.
+            {pgName ? `${pgName} resident KYC form.` : 'Resident KYC form.'} Uploaded images are compressed automatically.
           </p>
         </div>
 
-        {prefilling ? (
+        {linkError ? (
+          <Card><CardContent className="py-10 text-center text-sm" role="alert">{linkError}</CardContent></Card>
+        ) : prefilling ? (
           <Card>
             <CardContent className="py-12 flex flex-col items-center gap-3">
               <Loader2 className="size-7 animate-spin text-primary" />
@@ -372,7 +393,7 @@ const TenantApplicationForm: React.FC = () => {
                   {submittedResult.roomNumber ? ` (Room ${submittedResult.roomNumber})` : ''}.{' '}
                   {submittedResult.mode === 'updated'
                     ? 'Your PG profile and Applications record have been updated with your documents.'
-                    : `Your application has been submitted to ${PG_NAME} for room review.`}
+                    : `Your application has been submitted to ${pgName} for room review.`}
                 </p>
               </div>
               <p className="text-sm text-muted-foreground">
@@ -399,7 +420,7 @@ const TenantApplicationForm: React.FC = () => {
                   </div>
                   <form onSubmit={handleLookup} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <Input
-                      placeholder="Room No. (e.g. 104)"
+                      placeholder="Your room number"
                       value={lookupRoom}
                       onChange={(e) => setLookupRoom(e.target.value)}
                       className="h-9 text-xs bg-background"

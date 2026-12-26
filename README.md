@@ -1,24 +1,30 @@
 # KirayePay
 
-Rent, rooms, tenants, dues and KYC for PG owners. One app, many PGs, each paying a monthly subscription.
+Rent, rooms, tenants, dues, invoices and KYC for PG owners. One app, many PGs, each paying a monthly subscription.
 
-## Where this stands
+## What works
 
-This is the starting code, reused from a single-PG app. **It can't take real tenants yet.**
+- An owner signs up, creates their PG, types their own room numbers, adds tenants and makes invoices. The app's Setup guide walks them through it.
+- Each PG has its own room types, rents, deposit, geyser charge and rent due rule, all changed in Settings.
+- Rent invoices and security deposit receipts, each with a PDF.
+- The server keeps each PG's records apart: every query is held to the signed-in person's PG (`supabase/functions/pg-api/scope.ts`), and the database refuses links between two PGs.
 
-- The server (`supabase/functions/pg-api`) doesn't separate one PG's data from another's. That comes first.
-- There is no database schema yet. `supabase/reference` shows how the old app stored things.
-- The PG's name and the owner's name are stand-ins in `lib/brand.ts`.
-- Rent rates (`lib/rent.ts`) and the fixed deposit of 2,000 rupees (`components/SecurityDeposit.tsx`, `pg-api`) are the old app's values and must become settings for each PG.
-- Not included: sales page, logo, analytics, police verification PDF, Android project, demo records.
+## What doesn't exist yet
+
+- **It isn't running anywhere.** It needs its own Supabase, WorkOS and Vercel projects before any real owner or tenant uses it.
+- It has been tested with made-up data on a local Postgres and stand-in sign-in, not on real Supabase or WorkOS.
+- Subscription charging: a PG has a `plan_status`, but there is no price, trial length or payment provider.
+- Adding a caretaker from the app, a sales page and the Android project.
+- Tax wording on invoices needs a chartered accountant's check before owners rely on it.
 
 ## Run it
 
-1. Copy `.env.example` to `.env.local` and fill it in from KirayePay's own Supabase and WorkOS projects. Never use another app's.
-2. `npm install`
-3. `npm run dev`
+1. In KirayePay's own Supabase project, run the files in `supabase/migrations` in order, then deploy `supabase/functions/pg-api`.
+2. Copy `.env.example` to `.env.local` and fill it in from KirayePay's own Supabase and WorkOS projects. Never use another app's.
+3. `npm install`
+4. `npm run dev`
 
-`npm run build` makes the website. `node --test tests/*.test.mjs` runs the rent and dues tests.
+`npm run build` makes the website. `node --test tests/*.test.mjs` runs the rent, dues and room number tests.
 
 ## Rules
 

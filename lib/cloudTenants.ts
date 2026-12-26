@@ -55,9 +55,7 @@ export interface CloudTenant {
   emergency_phone?: string | null;
   office_name?: string | null;
   office_address?: string | null;
-  auth_user_id?: string | null;
   workos_user_id?: string | null;
-  owner_id?: string | null;
   joinDate?: string | null;
   created_at?: string;
   approved_at?: string | null;
@@ -165,40 +163,13 @@ export function clearPendingApplication() {
   sessionStorage.removeItem(PENDING_KEY);
 }
 
-export async function insertPendingTenant(workosUser: {
-  id: string;
-  email: string;
-}): Promise<void> {
-  const pending = readPendingApplication();
-  const email = (workosUser.email || pending?.email || '').toLowerCase().trim();
-  if (!email) return;
-
-  await apiRequest('/my/application', {
-    method: 'POST',
-    body: JSON.stringify({
-      name: (pending?.name || email.split('@')[0]).trim(),
-      email,
-      phone: pending?.phone?.trim() || '',
-      homeAddress: pending?.homeAddress?.trim() || '',
-      fatherName: pending?.fatherName?.trim() || '',
-      photo: pending?.photo || '',
-      idType1: pending?.idType1 || null,
-      idFile1: pending?.idFile1 || null,
-      idType2: pending?.idType2 || null,
-      idFile2: pending?.idFile2 || null,
-    }),
-  });
-
-  clearPendingApplication();
-}
-
 export async function approveCloudTenant(
   id: string | number,
   roomNumber: string,
   rentAmount: number,
   _ownerId: string,
   rentFields?: { occupancy: 'bed' | 'whole_room'; uses_geyser: boolean; rent_override: number | null },
-  depositMethod?: string
+  deposit?: { depositAmount: number; depositMethod: string }
 ): Promise<void> {
   const room = roomNumber.trim();
   if (!room) throw new Error('Assign a room number before approving.');
@@ -208,15 +179,19 @@ export async function approveCloudTenant(
 
   await apiRequest(`/admin/applications/${id}/approve`, {
     method: 'POST',
-    body: JSON.stringify({ roomNumber: room, rentAmount, depositMethod, ...(rentFields || {}) }),
+    body: JSON.stringify({ roomNumber: room, rentAmount, ...(deposit || {}), ...(rentFields || {}) }),
   });
 
   invalidateTables('tenants', 'rooms', 'applications');
 }
 
-export function buildApplicationFormLink(token?: string | null): string {
-  const base = `${window.location.origin}/#/apply`;
-  return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+export function buildApplicationFormLink(token: string): string {
+  return `${window.location.origin}/#/apply?token=${encodeURIComponent(token)}`;
+}
+
+/** The PG's general form link, for someone who has no personal link yet. */
+export function buildPgFormLink(publicCode: string): string {
+  return `${window.location.origin}/#/apply?pg=${encodeURIComponent(publicCode)}`;
 }
 
 export async function ensureTenantApplicationLink(tenantId: string | number): Promise<string> {

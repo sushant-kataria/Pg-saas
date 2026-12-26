@@ -1,10 +1,11 @@
-import { PG_NAME } from '../lib/brand';
+import { PG_NAME, setPgName } from '../lib/brand';
 import React, { useEffect, useState } from 'react';
 import { Save } from 'lucide-react';
 import { SettingsData } from '../types';
 import { trackEvent } from '../lib/analytics';
 import { apiRequest, invalidateTables } from '../lib/api';
-import { loadRentRates, ratesFromSettings } from '../lib/rent';
+import { loadRentRates } from '../lib/rent';
+import { ChargesDraft, ChargesFields, RoomTypeDraft, RoomTypesEditor, draftsFrom, typesFrom } from '../components/PgSetupFields';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,6 +18,10 @@ const Settings: React.FC = () => {
   const [rentChanges, setRentChanges] = useState<Array<{ id: number; name: string; from: number; to: number }> | null>(null);
   const [rentBusy, setRentBusy] = useState(false);
   const [rentMessage, setRentMessage] = useState('');
+  const [types, setTypes] = useState<RoomTypeDraft[]>([]);
+  const [charges, setCharges] = useState<ChargesDraft>({ deposit: '0', geyser: '0', dueRule: 'joining' });
+  const [loadError, setLoadError] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const previewRentUpdate = async () => {
     setRentBusy(true);
@@ -50,47 +55,50 @@ const Settings: React.FC = () => {
     }
   };
 
+  const show = (data: SettingsData) => {
+    setSettings(data);
+    setTypes(draftsFrom(data.room_types));
+    setCharges({ deposit: String(data.default_deposit ?? 0), geyser: String(data.geyser_charge ?? 0), dueRule: data.rent_due_rule });
+  };
+
   useEffect(() => {
-    const fetchSettings = async () => {
-      try {
-        const res = await apiRequest<{ data: SettingsData | null }>('/admin/table?name=settings');
-        if (res?.data) {
-          setSettings(res.data);
-          return;
-        }
-      } catch (err) {
-        console.error('Error fetching settings:', err);
-      }
-      setSettings({
-        pgName: '',
-        address: '',
-        defaultRentDay: 1,
-        managerName: '',
-        managerPhone: '',
-      });
-    };
-    fetchSettings();
+    apiRequest<{ data: SettingsData | null }>('/admin/table?name=settings')
+      .then((res) => { if (res?.data) show(res.data); else setLoadError(true); })
+      .catch(() => setLoadError(true));
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (settings) {
-      try {
-        const res = await apiRequest<{ settings: SettingsData }>('/admin/settings', {
-          method: 'PUT',
-          body: JSON.stringify({ ...settings, id: settings.id || 1 }),
-        });
-        if (res?.settings) setSettings(res.settings);
-        loadRentRates(true);
-        setRentChanges(null);
-        trackEvent('settings_saved');
-        toast.success('Settings saved');
-      } catch (err: any) {
-        toast(err?.message || 'Error saving settings');
+    if (!settings || saving) return;
+    setSaving(true);
+    try {
+      const res = await apiRequest<{ settings: SettingsData }>('/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          ...settings,
+          room_types: typesFrom(types),
+          geyser_charge: Number(charges.geyser) || 0,
+          default_deposit: Number(charges.deposit) || 0,
+          rent_due_rule: charges.dueRule,
+        }),
+      });
+      if (res?.settings) {
+        show(res.settings);
+        setPgName(res.settings.pgName);
       }
+      loadRentRates(true).catch(() => {});
+      invalidateTables('settings', 'rooms');
+      setRentChanges(null);
+      trackEvent('settings_saved');
+      toast.success('Settings saved');
+    } catch (err: any) {
+      toast(err?.message || 'Could not save your settings');
+    } finally {
+      setSaving(false);
     }
   };
 
+  if (loadError) return <p role="alert" className="p-6">Could not load your settings. Please refresh to try again.</p>;
   if (!settings) return <div className="p-10 text-center text-muted-foreground">Loading settings...</div>;
 
   return (
@@ -142,60 +150,33 @@ const Settings: React.FC = () => {
           </div>
 
           </details>
-          <details className="paper space-y-4"><summary className="text-base font-semibold cursor-pointer">Billing and rent rates</summary>
-          <div className="space-y-2">
-            <Label>Default Rent Payment Day</Label>
-            <Input
-              type="number"
-              value={settings.defaultRentDay}
-              onChange={e => setSettings({...settings, defaultRentDay: Number(e.target.value)})}
-              min={1}
-              max={31}
-            />
-            <p className="text-xs text-muted-foreground">Day of the month when rent is expected.</p>
-          </div>
-
-          <div className="space-y-3 pt-2">
-            <div>
-              <Label>Rent rates (₹ per month)</Label>
-              <p className="text-xs text-muted-foreground">
-                Each tenant's rent is worked out from these, unless they have a custom rent.
-              </p>
+          <details className="paper space-y-4"><summary className="text-base font-semibold cursor-pointer">Room types and rent</summary>
+            <p className="text-xs text-muted-foreground">Each tenant's rent is worked out from these, unless they have a custom rent.</p>
+            <RoomTypesEditor value={types} onChange={setTypes} />
+          </details>
+          <details className="paper space-y-4"><summary className="text-base font-semibold cursor-pointer">Deposit, geyser and due date</summary>
+            <ChargesFields value={charges} onChange={setCharges} />
+          </details>
+          <details className="paper space-y-4"><summary className="text-base font-semibold cursor-pointer">Invoice details</summary>
+            <p className="text-xs text-muted-foreground">All optional. They go on new invoices only.</p>
+            {([
+              ['gstin', 'GSTIN', 'Only if your PG is registered for GST. Check with your CA which invoice you need.', 15],
+              ['pan', 'PAN', 'Tenants may ask for it when they claim HRA.', 10],
+              ['sac_code', 'SAC code', 'Your CA can tell you this if you are registered for GST.', 8],
+            ] as const).map(([key, label, help, max]) => (
+              <div key={key} className="space-y-1">
+                <Label htmlFor={key}>{label}</Label>
+                <Input id={key} maxLength={max} value={settings[key] || ''} onChange={e => setSettings({ ...settings, [key]: e.target.value.toUpperCase() })} />
+                <p className="text-xs text-muted-foreground">{help}</p>
+              </div>
+            ))}
+            <div className="space-y-1">
+              <Label htmlFor="invoice_note">Note at the bottom</Label>
+              <Textarea id="invoice_note" rows={2} maxLength={300} value={settings.invoice_note || ''} onChange={e => setSettings({ ...settings, invoice_note: e.target.value })} />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              {([
-                ['rate_single', 'Single room'],
-                ['rate_double_bed', 'Double room, per bed'],
-                ['rate_double_whole', 'Double room, taken whole'],
-                ['rate_triple_bed', 'Triple room, per bed'],
-                ['geyser_charge', 'Geyser, per tenant'],
-              ] as const).map(([key, label]) => {
-                const rates = ratesFromSettings(settings);
-                const fallback =
-                  key === 'rate_single' ? rates.single
-                  : key === 'rate_double_bed' ? rates.doubleBed
-                  : key === 'rate_double_whole' ? rates.doubleWhole
-                  : key === 'rate_triple_bed' ? rates.tripleBed
-                  : rates.geyser;
-                return (
-                  <div key={key} className="space-y-1">
-                    <Label className="text-xs font-normal">{label}</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      step={100}
-                      value={settings[key] ?? fallback}
-                      onChange={e => setSettings({ ...settings, [key]: Number(e.target.value) })}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
           </details>
           <div>
-             <Button className="h-12 rounded-2xl w-full" type="submit">
+             <Button className="h-12 rounded-2xl w-full" type="submit" disabled={saving}>
                 <Save className="size-4" />
                 Save Changes
              </Button>

@@ -3,6 +3,8 @@ import { useAuth as useWorkOSAuth } from '@workos-inc/authkit-react';
 import { acceptInvitationWithSession } from '../lib/invitations';
 import { apiRequest, setAccessTokenGetter } from '../lib/api';
 import { clearSavedTables } from '../lib/tableCache';
+import { setPgName } from '../lib/brand';
+import { clearRentRates } from '../lib/rent';
 
 interface User {
   id: string;
@@ -14,12 +16,27 @@ interface Session {
 }
 
 /** caretaker = view-only staff login; the server decides who gets it. */
-export type UserRole = 'owner' | 'tenant' | 'caretaker';
+/** none = signed in, but not part of any PG yet, so they can start their own. */
+export type UserRole = 'owner' | 'tenant' | 'caretaker' | 'none';
+
+export interface PgInfo {
+  id: string;
+  name: string;
+  publicCode: string;
+  planStatus: string;
+  paidUntil: string | null;
+}
+
+const isRole = (r: unknown): r is UserRole => r === 'owner' || r === 'tenant' || r === 'caretaker' || r === 'none';
 
 interface AuthContextType {
   session: Session | null;
   user: User | null;
   role: UserRole;
+  /** The PG this person belongs to, once the server has said. */
+  pg: PgInfo | null;
+  /** Ask the server again who this person is, after they create a PG. */
+  refreshAccount: () => Promise<void>;
   loading: boolean;
   isDemo: boolean;
   signIn: (email?: string) => Promise<{ error: any }>;
@@ -85,12 +102,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [role, setRole] = useState<UserRole>(() => {
     if (typeof window !== 'undefined') {
       const stored = localStorage.getItem('pg_user_role') as UserRole;
-      if (stored === 'owner' || stored === 'tenant' || stored === 'caretaker') return stored;
+      if (isRole(stored)) return stored;
     }
     return 'tenant';
   });
   const [isDemo, setIsDemo] = useState(() => isDemoMode());
   const [ready, setReady] = useState(false);
+  const [pg, setPg] = useState<PgInfo | null>(null);
+
+  const forget = () => {
+    clearSavedTables();
+    clearRentRates();
+    setPgName(null);
+    setPg(null);
+  };
+
+  const readAccount = async () => {
+    const me = await apiRequest<{ role: UserRole; tenant: any; pg: PgInfo | null }>('/me');
+    setPgName(me?.pg?.name);
+    setPg(me?.pg || null);
+    return me;
+  };
 
   useEffect(() => {
     localStorage.removeItem('pg_local_auth');
@@ -140,7 +172,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const currentUserEmail = workos.user?.email?.toLowerCase();
 
       if (!workos.user || !currentUserEmail) {
-        clearSavedTables();
+        forget();
         localStorage.removeItem('pg_user_email');
         localStorage.removeItem('pg_user_role');
         localStorage.removeItem('pg_tenant_name');
@@ -156,6 +188,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const email = currentUserEmail;
         const previousEmail = (localStorage.getItem('pg_user_email') || '').toLowerCase();
         const knownRole = localStorage.getItem('pg_user_role');
+        if (previousEmail && previousEmail !== email) forget();
         localStorage.setItem('pg_user_email', email);
 
         // Same owner or caretaker as last time: open straight away with the saved
@@ -184,13 +217,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         let serverTenant: any = null;
 
         try {
-          const me = await apiRequest<{
-            role: UserRole;
-            tenant: any;
-          }>('/me');
-          if (me?.role === 'owner' || me?.role === 'tenant' || me?.role === 'caretaker') {
-            nextRole = me.role;
-          }
+          const me = await readAccount();
+          if (isRole(me?.role)) nextRole = me.role;
           serverTenant = me?.tenant || null;
         } catch (meErr) {
           console.warn('[AUTH_SYNC] /me check fallback:', meErr);
@@ -259,8 +287,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   };
 
+  const refreshAccount = async () => {
+    const me = await readAccount();
+    if (!isRole(me?.role)) return;
+    localStorage.setItem('pg_user_role', me.role);
+    setRole(me.role);
+  };
+
   const signOut = async () => {
-    clearSavedTables();
+    forget();
     localStorage.removeItem('pg_user_email');
     localStorage.removeItem('pg_user_role');
     localStorage.removeItem('pg_tenant_name');
@@ -304,6 +339,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     session,
     user,
     role,
+    pg,
+    refreshAccount,
     loading: !ready,
     isDemo,
     signIn,

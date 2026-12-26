@@ -15,6 +15,7 @@ const OWNER_TABLES = new Set([
   'applications',
   'room_history',
   'payment_claims',
+  'invoices',
 ]);
 
 // The view-only caretaker login can read only these (the server enforces the same list).

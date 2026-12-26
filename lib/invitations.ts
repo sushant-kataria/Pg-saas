@@ -14,6 +14,7 @@ export interface Invitation {
 
 export interface InvitePreview {
   found: boolean;
+  pgName?: string;
   is_accepted?: boolean;
   expired?: boolean;
   tenant_name?: string;

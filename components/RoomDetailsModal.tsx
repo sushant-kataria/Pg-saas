@@ -1,3 +1,4 @@
+import { floorLabel } from '../lib/rooms';
 import { PG_NAME } from '../lib/brand';
 import { Choices, rupees } from './OwnerInsights';
 import { Entry } from './OwnerWorkspace';
@@ -190,7 +191,7 @@ export const RoomDetailsModal: React.FC<RoomDetailsModalProps> = ({
     <BottomSheet open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <BottomSheetContent className="workspace-sheet h-[88dvh]" desktopMaxWidth="sm:max-w-[540px]">
         <BottomSheetHeader
-          eyebrow={`${room.type || 'Standard Room'} · Floor ${room.floor ?? 1}`}
+          eyebrow={`${room.type || 'Room'}${floorLabel(room.floor)}`}
           title={`Room ${roomNum}`}
           description={`${effectiveOccupied} of ${capacity} bed${capacity === 1 ? '' : 's'} occupied`}
         />

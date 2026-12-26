@@ -1,8 +1,4 @@
-export enum RoomType {
-  SINGLE = 'Single',
-  DOUBLE = 'Double',
-  TRIPLE = 'Triple'
-}
+import type { RoomType as RoomTypeRate } from './supabase/functions/pg-api/rent-rules';
 
 export enum RoomStatus {
   AVAILABLE = 'Available',
@@ -18,8 +14,9 @@ export interface Tenant {
   deposit_method?: string | null;
   deposit_refunded_at?: string | null;
   deposit_refund_method?: string | null;
+  deposit_deduction?: number | null;
+  deposit_deduction_reason?: string | null;
   id?: string | number;
-  owner_id?: string; // Add this
   name: string;
   email: string;
   phone: string;
@@ -53,7 +50,6 @@ export interface Tenant {
   uses_geyser?: boolean | null;
   /** Custom monthly rent; when set it is used instead of the rates. */
   rent_override?: number | null;
-  auth_user_id?: string;
   workos_user_id?: string | null;
   application_status?: 'pending' | 'approved' | 'rejected' | null;
   application_token?: string | null;
@@ -67,10 +63,11 @@ export interface Tenant {
 export interface Room {
   id?: string | number;
   number: string;
-  type: RoomType;
+  /** One of the PG's own room types, by name. */
+  type: string;
   status: RoomStatus;
   price: number;
-  floor: number;
+  floor: string | null;
   capacity: number;
   currentOccupancy?: number; // Made optional
   current_occupancy?: number; // Alternative naming
@@ -153,20 +150,38 @@ export interface Complaint {
 
 
 export interface SettingsData {
-  id?: string | number;
   pgName: string;
   address: string;
-  defaultRentDay: number;
   managerName: string;
   managerPhone: string;
-  managerEmail?: string;
-  totalRooms?: number;
-  defaultRent?: number;
-  rate_single?: number;
-  rate_double_bed?: number;
-  rate_double_whole?: number;
-  rate_triple_bed?: number;
-  geyser_charge?: number;
+  room_types: RoomTypeRate[];
+  geyser_charge: number;
+  default_deposit: number;
+  /** When a new tenant's rent is due: on the day they joined, or always on the 1st. */
+  rent_due_rule: 'joining' | 'first';
+  gstin?: string | null;
+  pan?: string | null;
+  sac_code?: string | null;
+  invoice_note?: string | null;
+}
+
+export interface Invoice {
+  id: number;
+  tenant_id: number;
+  kind: 'rent' | 'deposit_receipt' | 'deposit_refund';
+  number: string;
+  issued_on: string;
+  billing_month?: string | null;
+  lines: Array<{ label: string; amount: number }>;
+  total: number;
+  seller: {
+    name: string; address: string; phone: string;
+    gstin: string | null; pan: string | null; sac: string | null; note: string | null;
+  };
+  buyer: { name: string; phone: string; room: string; address: string };
+  status: 'issued' | 'cancelled';
+  cancel_reason?: string | null;
+  cancelled_at?: string | null;
 }
 
 // Alias for Settings
@@ -198,4 +213,4 @@ export interface Invitation {
 }
 
 // User Role Type
-export type UserRole = 'owner' | 'tenant' | 'caretaker';
+export type UserRole = 'owner' | 'tenant' | 'caretaker' | 'none';

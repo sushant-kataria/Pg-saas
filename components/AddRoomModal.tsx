@@ -1,221 +1,120 @@
-import React, { useState, useEffect } from 'react';
-import { X, Save, Loader2 } from 'lucide-react';
-import { RoomType, RoomStatus } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Loader2 } from 'lucide-react';
+import { BottomSheet, BottomSheetBody, BottomSheetContent, BottomSheetFooter, BottomSheetHeader } from './ui/bottom-sheet';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import { trackEvent } from '../lib/analytics';
 import { apiRequest, invalidateTables } from '../lib/api';
+import { loadRentRates, type RentRates } from '../lib/rent';
+import { parseRoomNumbers } from '../lib/rooms';
 import { useAuth } from '../context/AuthContext';
 
-interface AddRoomModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-}
+const EXAMPLES = ['101 to 110', 'A-1 to A-6', 'Terrace'];
 
-const AddRoomModal: React.FC<AddRoomModalProps> = ({ isOpen, onClose }) => {
-  const { user, isDemo } = useAuth();
-  const [isSubmitting, setIsSubmitting] = useState(false);
+/** Adds one room or many, with whatever numbers or names this PG uses. */
+const AddRoomModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen, onClose }) => {
+  const { isDemo } = useAuth();
+  const [rates, setRates] = useState<RentRates | null>(null);
+  const [numbers, setNumbers] = useState('');
+  const [type, setType] = useState('');
+  const [floor, setFloor] = useState('');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const [formData, setFormData] = useState({
-    number: '',
-    type: RoomType.SINGLE,
-    price: '',
-    floor: '',
-    status: RoomStatus.AVAILABLE,
-  });
-
   useEffect(() => {
-    if (isOpen) {
-      setFormData({
-        number: '',
-        type: RoomType.SINGLE,
-        price: '',
-        floor: '',
-        status: RoomStatus.AVAILABLE,
-      });
-      setError('');
-    }
+    if (!isOpen) return;
+    setNumbers('');
+    setFloor('');
+    setError('');
+    loadRentRates().then((r) => {
+      setRates(r);
+      setType((t) => (r.types.some((x) => x.name === t) ? t : r.types[0]?.name || ''));
+    }).catch(() => setError('Could not load your room types. Close this and try again.'));
   }, [isOpen]);
 
-  if (!isOpen) return null;
+  const parsed = useMemo(() => {
+    try { return { rooms: parseRoomNumbers(numbers), problem: '' }; }
+    catch (err: any) { return { rooms: [] as string[], problem: err.message as string }; }
+  }, [numbers]);
+  const chosen = rates?.types.find((t) => t.name === type);
 
-  const getCapacity = (type: RoomType): number => {
-    switch (type) {
-      case RoomType.SINGLE:
-        return 1;
-      case RoomType.DOUBLE:
-        return 2;
-      case RoomType.TRIPLE:
-        return 3;
-      default:
-        return 1;
-    }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isDemo) {
-      setError('Demo Mode: Cannot add rooms.');
-      return;
-    }
-    if (!user) {
-      setError('Admin session required. Please log in again.');
-      return;
-    }
-
-    setIsSubmitting(true);
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (busy || !parsed.rooms.length) return;
+    if (isDemo) { setError('Demo mode: rooms cannot be added.'); return; }
+    setBusy(true);
     setError('');
-
     try {
-      const capacity = getCapacity(formData.type);
-
-      await apiRequest('/admin/rooms', {
+      await apiRequest('/admin/rooms/bulk', {
         method: 'POST',
-        body: JSON.stringify({
-          number: formData.number,
-          type: formData.type,
-          price: Number(formData.price),
-          floor: Number(formData.floor),
-          status: formData.status,
-          capacity,
-        }),
+        body: JSON.stringify({ rooms: parsed.rooms.map((number) => ({ number, type, floor: floor.trim() })) }),
       });
-
       trackEvent('room_added');
       invalidateTables('rooms');
       onClose();
     } catch (err: any) {
-      console.error('❌ Failed to add room', err);
-      setError(err?.message || 'Failed to add room');
+      setError(err?.message || 'Could not add the rooms.');
     } finally {
-      setIsSubmitting(false);
+      setBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] sm:p-4 animate-in fade-in duration-200" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="bg-card w-full sm:max-w-md rounded-t-[28px] sm:rounded-2xl shadow-2xl border-t sm:border border-border flex flex-col max-h-[92dvh] sm:max-h-[90dvh] overflow-hidden animate-in slide-in-from-bottom-10 sm:slide-in-from-bottom-0 sm:zoom-in-95 duration-300 ease-out">
-        <div className="pt-2.5 pb-0.5 flex justify-center sm:hidden shrink-0" aria-hidden="true">
-          <div className="w-10 h-1 rounded-full bg-border" />
-        </div>
-        <div className="flex justify-between items-center gap-3 px-5 pt-2 pb-3 sm:pt-5 sm:pb-4 border-b border-border/70 shrink-0">
-          <h3 className="text-xl sm:text-lg font-semibold tracking-tight text-foreground">Add room</h3>
-          <button 
-            onClick={onClose} 
-            className="size-9 rounded-full bg-secondary text-foreground hover:bg-secondary/80 flex items-center justify-center shrink-0 transition-colors" aria-label="Close"
-            type="button"
-          >
-            <X className="size-4" />
-          </button>
-        </div>
-        
-        <form onSubmit={handleSubmit} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <label className="text-xs font-medium text-muted-foreground">
-                Room Number *
-              </label>
-              <input 
-                required
-                type="text"
-                value={formData.number}
-                onChange={e => setFormData({...formData, number: e.target.value})}
-                className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-                placeholder="e.g. 204"
-              />
-            </div>
-            
-            <div className="space-y-2">
-              <label className="text-xs font-medium text-muted-foreground">
-                Floor *
-              </label>
-              <input 
-                required
-                type="number"
-                min="0"
-                value={formData.floor}
-                onChange={e => setFormData({...formData, floor: e.target.value})}
-                className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-                placeholder="e.g. 2"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-xs font-medium text-muted-foreground">
-              Room Type *
-            </label>
-            <select 
-              value={formData.type}
-              onChange={e => setFormData({...formData, type: e.target.value as RoomType})}
-              className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-            >
-              <option value={RoomType.SINGLE}>Single (1 Person)</option>
-              <option value={RoomType.DOUBLE}>Double (2 People)</option>
-              <option value={RoomType.TRIPLE}>Triple (3 People)</option>
-            </select>
-            <p className="text-xs text-muted-foreground">
-              Capacity is automatically set: Single=1, Double=2, Triple=3
-            </p>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-xs font-medium text-muted-foreground">
-              Price (₹/month) *
-            </label>
-            <input 
-              required
-              type="number"
-              min="0"
-              step="100"
-              value={formData.price}
-              onChange={e => setFormData({...formData, price: e.target.value})}
-              className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-              placeholder="e.g. 15000"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-xs font-medium text-muted-foreground">
-              Initial Status *
-            </label>
-            <select 
-              value={formData.status}
-              onChange={e => setFormData({...formData, status: e.target.value as RoomStatus})}
-              className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg text-sm focus:ring-2 focus:ring-primary/20 focus:border-primary outline-none transition-all"
-            >
-              <option value={RoomStatus.AVAILABLE}>Available</option>
-              <option value={RoomStatus.OCCUPIED}>Occupied</option>
-              <option value={RoomStatus.MAINTENANCE}>Maintenance</option>
-            </select>
-          </div>
-
-          {/* Error Display */}
-          {error && (
-            <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/20 text-xs text-destructive">
-              {error}
-            </div>
-          )}
-
-          <button 
-            type="submit" 
-            disabled={isSubmitting}
-            className="w-full bg-primary text-primary-foreground py-2.5 rounded-lg text-sm font-medium hover:bg-primary/90 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 mt-2"
-          >
-            {isSubmitting ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin"/>
-                Saving...
-              </>
+    <BottomSheet open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <BottomSheetContent className="workspace-sheet">
+        <BottomSheetHeader title="Add rooms" description="Use the numbers or names on your own doors." />
+        <form onSubmit={save} className="flex flex-col min-h-0">
+          <BottomSheetBody>
+            {rates && rates.types.length === 0 ? (
+              <p className="text-sm">Add a room type first, in <Link className="underline" to="/settings" onClick={onClose}>Settings</Link>.</p>
             ) : (
               <>
-                <Save className="w-4 h-4" />
-                Save Room
+                <div className="space-y-2">
+                  <Label htmlFor="room-numbers">Room numbers</Label>
+                  <Textarea id="room-numbers" rows={3} value={numbers} onChange={(e) => setNumbers(e.target.value)} placeholder="101, 102, A-2, Terrace" />
+                  <p className="text-xs text-muted-foreground">Put a comma between rooms. "101 to 110" adds all ten.</p>
+                  <div className="flex flex-wrap gap-2">
+                    {EXAMPLES.map((x) => (
+                      <button key={x} type="button" className="rounded-full border border-border px-3 py-1.5 text-xs"
+                        onClick={() => setNumbers((n) => (n.trim() ? n.trim().replace(/,$/, '') + ', ' : '') + x)}>{x}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="room-type">Room type</Label>
+                  <select id="room-type" value={type} onChange={(e) => setType(e.target.value)} className="w-full h-11 rounded-xl border border-border bg-background px-3 text-base">
+                    {rates?.types.map((t) => <option key={t.name} value={t.name}>{t.name} · {t.beds} {t.beds === 1 ? 'bed' : 'beds'}</option>)}
+                  </select>
+                  {chosen && <p className="text-xs text-muted-foreground">₹{chosen.bedRent.toLocaleString('en-IN')} a month{chosen.beds > 1 ? ' per bed' : ''}. Add each room type separately.</p>}
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="room-floor">Floor, if you want it</Label>
+                  <Input id="room-floor" value={floor} maxLength={20} onChange={(e) => setFloor(e.target.value)} placeholder="e.g. 1 or Ground" />
+                </div>
+                {parsed.rooms.length > 0 && (
+                  <div className="rounded-2xl bg-secondary p-3">
+                    <p className="text-sm font-semibold">{parsed.rooms.length} {parsed.rooms.length === 1 ? 'room' : 'rooms'} to add</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                      {parsed.rooms.map((r) => <span key={r} className="rounded-lg bg-card border border-border px-2 py-1 text-xs font-medium">{r}</span>)}
+                    </div>
+                  </div>
+                )}
               </>
             )}
-          </button>
+            {(parsed.problem || error) && <p role="alert" className="text-sm text-destructive">{parsed.problem || error}</p>}
+          </BottomSheetBody>
+          <BottomSheetFooter>
+            <Button type="submit" className="w-full h-12 text-base" disabled={busy || !type || !parsed.rooms.length}>
+              {busy && <Loader2 className="size-4 animate-spin" />}
+              {parsed.rooms.length > 1 ? `Add ${parsed.rooms.length} rooms` : 'Add room'}
+            </Button>
+          </BottomSheetFooter>
         </form>
-      </div>
-    </div>
+      </BottomSheetContent>
+    </BottomSheet>
   );
 };
 

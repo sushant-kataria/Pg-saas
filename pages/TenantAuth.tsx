@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Loader2, Mail } from 'lucide-react';
 import ThemeToggle from '../components/ThemeToggle';
 import BrandWordmark from '../components/BrandWordmark';
@@ -68,6 +68,7 @@ const TenantAuth: React.FC = () => {
           </p>
           {error && <Alert role="alert"><AlertDescription>{error}</AlertDescription></Alert>}
         </form>
+        <p className="mt-6 text-sm text-center text-muted-foreground">Do you own a PG? <Link to="/admin" className="underline text-foreground">Sign in or start here</Link></p>
       </div>
     </main>
   );

@@ -3,7 +3,7 @@ import { X, Save, Loader2 } from 'lucide-react';
 import { RoomStatus, Room, Tenant } from '../types';
 import { trackEvent } from '../lib/analytics';
 import { apiRequest, invalidateTables } from '../lib/api';
-import { DEFAULT_RENT_RATES, RentChoice, RentRates, choiceFromTenant, finalRent, loadRentRates, rentPayload } from '../lib/rent';
+import { NO_RATES, canTakeWhole, findRoomType, RentChoice, RentRates, choiceFromTenant, finalRent, loadRentRates, rentPayload } from '../lib/rent';
 import RentFields from './RentFields';
 import { useAuth } from '../context/AuthContext';
 import { toast } from '../lib/toast';
@@ -20,7 +20,7 @@ const EditTenantModal: React.FC<EditTenantModalProps> = ({ isOpen, onClose, tena
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [availableRooms, setAvailableRooms] = useState<Room[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
-  const [rates, setRates] = useState<RentRates>(DEFAULT_RENT_RATES);
+  const [rates, setRates] = useState<RentRates>(NO_RATES);
   const [rentChoice, setRentChoice] = useState<RentChoice>({ occupancy: 'bed', usesGeyser: false, customRent: '' });
   const [applyThisMonth, setApplyThisMonth] = useState(false);
 
@@ -45,7 +45,7 @@ const EditTenantModal: React.FC<EditTenantModalProps> = ({ isOpen, onClose, tena
       });
       setRentChoice(choiceFromTenant(tenant));
       setApplyThisMonth(false);
-      loadRentRates().then(setRates);
+      loadRentRates().then(setRates).catch(() => undefined);
       fetchRooms();
     }
   }, [isOpen, tenant]);
@@ -173,7 +173,7 @@ const EditTenantModal: React.FC<EditTenantModalProps> = ({ isOpen, onClose, tena
                 onChange={e => {
                     const selectedRoom = availableRooms.find(r => String(r.number) === e.target.value);
                     setFormData({ ...formData, roomNumber: e.target.value });
-                    if (selectedRoom && selectedRoom.type !== 'Double') {
+                    if (selectedRoom && !canTakeWhole(findRoomType(rates.types, selectedRoom.type))) {
                         setRentChoice({ ...rentChoice, occupancy: 'bed' });
                     }
                 }}

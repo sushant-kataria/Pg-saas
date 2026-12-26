@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Loader2 } from 'lucide-react';
 import ThemeToggle from '../components/ThemeToggle';
 import BrandWordmark from '../components/BrandWordmark';
 import { Button } from '@/components/ui/button';
@@ -15,41 +15,27 @@ const AdminLogin: React.FC = () => {
   const [error, setError] = useState('');
 
   const handleSubmit = async () => {
-    console.log('[ADMIN_LOGIN_CLICK] Continue with WorkOS button clicked');
     setBusy(true);
     setError('');
     try {
       const clientId = import.meta.env.VITE_WORKOS_CLIENT_ID;
-      console.log('[ADMIN_LOGIN_CLICK] VITE_WORKOS_CLIENT_ID:', clientId);
       if (!clientId) {
-        throw new Error('Add VITE_WORKOS_CLIENT_ID to .env.local, then restart the dev server.');
+        throw new Error('Sign-in is not set up yet.');
       }
       await startAdminSignIn();
     } catch (err) {
-      console.error('[ADMIN_LOGIN_CLICK] Error initiating sign in:', err);
-      setError(err instanceof Error ? err.message : 'Admin login failed');
+      console.error('Owner sign-in failed:', err);
+      setError(err instanceof Error ? err.message : 'Could not sign you in');
       setBusy(false);
     }
   };
 
   const isOwner = role === 'owner';
 
-  console.log('[ADMIN_PORTAL] Render state:', {
-    userEmail: user?.email,
-    role,
-    isOwner,
-    session: Boolean(session),
-    loading,
-    workosReady,
-    isDemo,
-  });
-
   React.useEffect(() => {
-    if (!loading && (session || isDemo) && isOwner) {
-      console.log('[ADMIN_PORTAL] Auto-forwarding authenticated owner to /dashboard');
-      navigate('/dashboard', { replace: true });
-    }
-  }, [loading, session, isDemo, isOwner, navigate]);
+    if (!loading && (session || isDemo) && isOwner) navigate('/dashboard', { replace: true });
+    if (!loading && session && role === 'none') navigate('/start', { replace: true });
+  }, [loading, session, isDemo, isOwner, role, navigate]);
 
   if (!loading && (session || isDemo) && isOwner) {
     return (
@@ -63,7 +49,7 @@ const AdminLogin: React.FC = () => {
             <CardContent className="pt-6 space-y-4">
               <Loader2 className="size-6 animate-spin text-primary mx-auto" />
               <p className="text-sm font-medium">
-                Signed in as <span className="font-semibold text-foreground">{user?.email || 'Admin'}</span>
+                Signed in as <span className="font-semibold text-foreground">{user?.email || 'owner'}</span>
               </p>
               <p className="text-xs text-muted-foreground">Entering Owner Dashboard…</p>
               <Button className="w-full" onClick={() => navigate('/dashboard', { replace: true })}>
@@ -87,18 +73,21 @@ const AdminLogin: React.FC = () => {
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center text-center">
           <BrandWordmark />
-          <p className="mt-3 text-sm text-muted-foreground flex items-center gap-1.5">
-            <ShieldCheck className="size-4 text-primary" /> Admin Portal
-          </p>
+          <h1 className="mt-8 text-3xl font-bold tracking-tight">Run your PG from your phone</h1>
+          <p className="mt-2 text-muted-foreground">Rooms, tenants, rent and invoices in one place.</p>
         </div>
         <Card>
           <CardContent className="pt-6 space-y-4">
-            <p className="text-sm text-muted-foreground text-center">
-              Sign in with your authorized admin account to access the property dashboard.
-            </p>
-            <Button className="w-full" onClick={handleSubmit} disabled={busy || !workosReady}>
+            <ol className="space-y-3 text-sm">
+              {['Sign in with your email', 'Tell us about your PG and its rent', 'Add your rooms and tenants'].map((t, i) => (
+                <li key={t} className="flex items-center gap-3">
+                  <span className="size-7 rounded-full bg-lavender text-lavender-foreground flex items-center justify-center font-semibold">{i + 1}</span>{t}
+                </li>
+              ))}
+            </ol>
+            <Button className="w-full h-12 text-base" onClick={handleSubmit} disabled={busy || !workosReady}>
               {(busy || !workosReady) && <Loader2 className="size-4 animate-spin" />}
-              {workosReady ? 'Continue' : 'Starting…'}
+              {workosReady ? 'Sign in or start your PG' : 'Starting…'}
             </Button>
             {error && (
               <Alert>
@@ -109,7 +98,7 @@ const AdminLogin: React.FC = () => {
         </Card>
         <Button variant="ghost" className="w-full" onClick={() => navigate('/login')}>
           <ArrowLeft className="size-4" />
-          Back to tenant login
+          I'm a tenant
         </Button>
       </div>
     </div>

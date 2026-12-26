@@ -1,3 +1,4 @@
+import { floorLabel } from '../lib/rooms';
 import { PG_NAME } from '../lib/brand';
 import React, { useMemo, useState } from 'react';
 import { BedDouble, Eye, IndianRupee, LogOut, Phone, RefreshCw, Search } from 'lucide-react';
@@ -401,7 +402,7 @@ const CaretakerHome: React.FC = () => {
                     <div className="min-w-0">
                       <div className="font-medium">Room {r.num}</div>
                       <div className="text-xs text-muted-foreground">
-                        {r.room.type} · floor {r.room.floor ?? '–'}
+                        {r.room.type}{floorLabel(r.room.floor)}
                         {r.people.length > 0 && ` · with ${r.people.map((p) => p.name).join(', ')}`}
                       </div>
                     </div>

@@ -11,6 +11,7 @@ import { ChevronRight, Download, Search, X, Users, BedDouble, IndianRupee, Check
 import { Amount, Trend, OwnerSheet, Entry } from '../components/OwnerWorkspace';
 import { feedback } from '../lib/feedback';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useSetupSteps } from '../components/setupSteps';
 import { Choices, rupees } from '../components/OwnerInsights';
 
 // The chart library is large, so it loads after the rest of the home screen.
@@ -39,6 +40,7 @@ const Dashboard: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { role } = useAuth();
+  const setup = useSetupSteps();
   const { data: tenants, loading: l1 } = useSupabase<Tenant>('tenants');
   const { data: rooms, loading: l2 } = useSupabase<Room>('rooms');
   const { data: payments, loading: l3 } = useSupabase<Payment>('payments');
@@ -540,6 +542,10 @@ const Dashboard: React.FC = () => {
           </div>
         )}
       </div>}
+      {setup.next && !setup.loading && <button type="button" className="paper w-full flex items-center gap-3 text-left" onClick={() => navigate('/setup')}>
+        <span className="flex-1"><b className="block">Finish setting up your PG</b><small className="text-muted-foreground">Next: {{ rooms: 'add your rooms', tenants: 'add your tenants', invoice: 'make your first invoice' }[setup.next]}</small></span>
+        <ChevronRight className="size-5"/>
+      </button>}
       <FlipHint/>
       {role !== 'tenant' && <CollectToday tenants={tenants} payments={payments} roomHistory={roomHistory} onOpenTenant={setViewingTenant}/>}
       <section aria-label="Property overview" className="overview">

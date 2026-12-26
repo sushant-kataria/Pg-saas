@@ -1,3 +1,4 @@
+import { compareRoomNumbers } from '../lib/rent';
 import { PG_NAME } from '../lib/brand';
 import FlipCard, { BackLine, FlipHint } from '../components/FlipCard';
 import { openPromise } from '../lib/collectToday';
@@ -309,7 +310,7 @@ const Tenants: React.FC = () => {
 
         const matchesStatus =
           statusFilter === 'All'
-            ? t.status !== 'Left' || (t.deposit_amount === 2000 && !t.deposit_refunded_at) ||
+            ? t.status !== 'Left' || (Number(t.deposit_amount) > 0 && !t.deposit_refunded_at) ||
               roomHistory.some((h) => h.billing_month === activeMonth && String(h.tenant_id) === String(t.id)) ||
               summary.pendingBalance > 0
             : t.status === statusFilter;
@@ -320,10 +321,9 @@ const Tenants: React.FC = () => {
         return matchesSearch && matchesStatus && matchesRent;
       })
       .sort((a, b) => {
-        const ra = parseInt(String(a.summary.monthRoomNumber || '9999'), 10);
-        const rb = parseInt(String(b.summary.monthRoomNumber || '9999'), 10);
-        if (!Number.isNaN(ra) && !Number.isNaN(rb) && ra !== rb) return ra - rb;
-        return a.tenant.name.localeCompare(b.tenant.name);
+        const ra = a.summary.monthRoomNumber, rb = b.summary.monthRoomNumber;
+        if (!ra !== !rb) return ra ? -1 : 1;
+        return compareRoomNumbers(ra, rb) || a.tenant.name.localeCompare(b.tenant.name);
       });
   }, [tenantRows, searchTerm, statusFilter, rentFilter, roomHistory, activeMonth]);
 
@@ -564,8 +564,8 @@ const Tenants: React.FC = () => {
                     <p className="text-xs text-muted-foreground truncate mt-0.5">
                       Room {monthRoomNumber || 'N/A'} · {subLine}
                     </p>
-                    {tenant.deposit_amount === 2000 && !tenant.deposit_refunded_at &&
-                      <p className="text-xs font-medium mt-1">{tenant.status === 'Left' ? '₹2,000 refund due' : '₹2,000 deposit held'}</p>}
+                    {Number(tenant.deposit_amount) > 0 && !tenant.deposit_refunded_at &&
+                      <p className="text-xs font-medium mt-1">₹{Number(tenant.deposit_amount).toLocaleString('en-IN')} {tenant.status === 'Left' ? 'refund due' : 'deposit held'}</p>}
                   </div>
                 </div>
 

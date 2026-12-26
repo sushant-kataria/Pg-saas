@@ -1,6 +1,8 @@
 import { OWNER_NAME, PG_NAME } from '../lib/brand';
 import React, { useState, useEffect, useMemo } from 'react';
-import { Payment, PaymentClaim, Tenant } from '../types';
+import { Invoice, Payment, PaymentClaim, Tenant } from '../types';
+import InvoiceSheet from '../components/InvoiceSheet';
+import { invoiceTitle, paidOn } from '../lib/invoicePdf';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { Button } from '@/components/ui/button';
@@ -24,7 +26,7 @@ async function downloadReceipt(payment: Payment, name: string) {
   if (!ctx) throw new Error('Canvas unavailable');
   ctx.fillStyle = '#fffdf8';
   ctx.fillRect(0, 0, 1200, 1400);
-  ctx.fillStyle = '#123c2e';
+  ctx.fillStyle = '#04302A';
   ctx.fillRect(0, 0, 1200, 370);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 48px sans-serif';
@@ -44,7 +46,7 @@ async function downloadReceipt(payment: Payment, name: string) {
     ctx.fillStyle = '#54655d';
     ctx.font = '36px sans-serif';
     ctx.fillText(String(label), 80, y);
-    ctx.fillStyle = '#123c2e';
+    ctx.fillStyle = '#04302A';
     ctx.font = 'bold 40px sans-serif';
     ctx.fillText(String(value ?? '—'), 80, y + 56, 1040);
   });
@@ -63,6 +65,8 @@ const TenantPayments: React.FC = () => {
   const [loadError, setLoadError] = useState(false);
   const [claims, setClaims] = useState<PaymentClaim[]>([]);
   const [loading, setLoading] = useState(true);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [openInvoice, setOpenInvoice] = useState<Invoice | null>(null);
 
   // Pay sheet
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
@@ -78,12 +82,13 @@ const TenantPayments: React.FC = () => {
 
   const fetchTenantAndPayments = async () => {
     try {
-      const res = await apiRequest<MyDues & { tenant: Tenant | null; claims?: PaymentClaim[] }>('/my/dashboard');
+      const res = await apiRequest<MyDues & { tenant: Tenant | null; claims?: PaymentClaim[]; invoices?: Invoice[] }>('/my/dashboard');
       if (res?.tenant) {
         setTenant(res.tenant);
         setPayAmount(Number(res.tenant.rentAmount) || 0);
         setDues({ payments: res.payments || [], roomHistory: res.roomHistory, monthBilled: res.monthBilled });
         setClaims(res.claims || []);
+        setInvoices(res.invoices || []);
       }
     } catch (error) {
       console.error('Error fetching payments:', error);
@@ -182,6 +187,22 @@ const TenantPayments: React.FC = () => {
           </div>
         </section>
       )}
+
+      {invoices.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium text-muted-foreground">Invoices ({invoices.length})</h2>
+          <div className="rounded-2xl border border-border bg-card px-4 divide-y divide-border">
+            {invoices.map((inv) => (
+              <button key={inv.id} type="button" className="w-full py-3.5 flex justify-between gap-3 text-base text-left" onClick={() => setOpenInvoice(inv)}>
+                <span className="min-w-0">{invoiceTitle(inv)}{inv.billing_month ? ` for ${fullMonth(inv.billing_month)}` : ''}
+                  <span className="block text-xs text-muted-foreground mt-0.5">{inv.number}</span></span>
+                <span className="font-medium shrink-0">{rupees(inv.total)}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+      {openInvoice && <InvoiceSheet invoice={openInvoice} paid={paidOn(openInvoice, payments)} onClose={() => setOpenInvoice(null)} />}
 
       {payments.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-border px-4 py-8 text-center">

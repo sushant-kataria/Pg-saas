@@ -13,7 +13,7 @@ import { ArrowRightLeft, DoorOpen, Loader2, Repeat2 } from 'lucide-react';
 import { Room, Tenant } from '../types';
 import { apiRequest, invalidateTables } from '../lib/api';
 import { useSupabase } from '../hooks/useSupabase';
-import { DEFAULT_RENT_RATES, RentChoice, RentRates, choiceFromTenant, loadRentRates } from '../lib/rent';
+import { NO_RATES, compareRoomNumbers, canTakeWhole, findRoomType, RentChoice, RentRates, choiceFromTenant, loadRentRates } from '../lib/rent';
 import { toast } from '../lib/toast';
 import RentFields from './RentFields';
 
@@ -56,7 +56,7 @@ const MoveRoomModal: React.FC<MoveRoomModalProps> = ({ isOpen, onClose, tenant, 
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [toRoomNumber, setToRoomNumber] = useState('');
   const [swapWithId, setSwapWithId] = useState('');
-  const [rates, setRates] = useState<RentRates>(DEFAULT_RENT_RATES);
+  const [rates, setRates] = useState<RentRates>(NO_RATES);
   const [rentChoice, setRentChoice] = useState<RentChoice>({ occupancy: 'bed', usesGeyser: false, customRent: '' });
   const [effectiveMonth, setEffectiveMonth] = useState(thisMonth);
   const [moveCurrentMonthPayments, setMoveCurrentMonthPayments] = useState(true);
@@ -74,7 +74,7 @@ const MoveRoomModal: React.FC<MoveRoomModalProps> = ({ isOpen, onClose, tenant, 
     setSwapWithId('');
     // The rent follows the new room unless a custom rent is typed.
     setRentChoice({ ...choiceFromTenant(tenant), customRent: '' });
-    loadRentRates().then(setRates);
+    loadRentRates().then(setRates).catch(() => undefined);
     setEffectiveMonth(thisMonth());
     setMoveCurrentMonthPayments(true);
     setLeftDate(todayIso());
@@ -118,7 +118,7 @@ const MoveRoomModal: React.FC<MoveRoomModalProps> = ({ isOpen, onClose, tenant, 
         )
         .sort(
           (a, b) =>
-            Number(a.roomNumber) - Number(b.roomNumber) || String(a.name || '').localeCompare(String(b.name || ''))
+            compareRoomNumbers(a.roomNumber, b.roomNumber) || String(a.name || '').localeCompare(String(b.name || ''))
         ),
     [allTenants, tenant, fromRoom]
   );
@@ -263,7 +263,7 @@ const MoveRoomModal: React.FC<MoveRoomModalProps> = ({ isOpen, onClose, tenant, 
                           const val = e.target.value;
                           setToRoomNumber(val);
                           const selected = otherRooms.find((r) => String(r.number) === val);
-                          if (selected && selected.type !== 'Double') setRentChoice((c) => ({ ...c, occupancy: 'bed' }));
+                          if (selected && !canTakeWhole(findRoomType(rates.types, selected.type))) setRentChoice((c) => ({ ...c, occupancy: 'bed' }));
                         }}
                         className={inputClass}
                       >
@@ -331,8 +331,8 @@ const MoveRoomModal: React.FC<MoveRoomModalProps> = ({ isOpen, onClose, tenant, 
                 {mode === 'out' && (
                   <>
                     <div className="space-y-1.5">
-                      {tenant.deposit_amount === 2000 && !tenant.deposit_refunded_at &&
-                        <p className="rounded-xl bg-secondary p-3 text-sm">₹2,000 deposit to return. After move-out, open this resident’s profile to confirm the refund separately.</p>}
+                      {Number(tenant.deposit_amount) > 0 && !tenant.deposit_refunded_at &&
+                        <p className="rounded-xl bg-secondary p-3 text-sm">₹{Number(tenant.deposit_amount).toLocaleString('en-IN')} deposit to return. After move-out, open this resident’s profile to confirm the refund separately.</p>}
                       <Label>Left on</Label>
                       <Input
                         type="date"

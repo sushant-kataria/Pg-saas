@@ -1,3 +1,4 @@
+import { compareRoomNumbers } from '../supabase/functions/pg-api/rent-rules.ts';
 import { PG_NAME } from './brand';
 import type { jsPDF } from 'jspdf';
 import { Payment, RoomHistoryEntry, Tenant } from '../types';
@@ -27,11 +28,6 @@ export interface PendingDuesReport {
 /** Today as YYYY-MM-DD in the device's own time zone. */
 export function localIsoDate(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-function roomSortKey(room: string): [number, string] {
-  const n = parseInt(room, 10);
-  return [Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER, room];
 }
 
 /**
@@ -71,11 +67,7 @@ export function buildPendingDuesReport(
       };
     })
     .filter((r) => r.total > 0)
-    .sort((a, b) => {
-      const [an, as] = roomSortKey(a.room);
-      const [bn, bs] = roomSortKey(b.room);
-      return an - bn || as.localeCompare(bs) || a.name.localeCompare(b.name);
-    });
+    .sort((a, b) => compareRoomNumbers(a.room, b.room) || a.name.localeCompare(b.name));
 
   const currentTotal = rows.reduce((s, r) => s + r.currentDue, 0);
   const earlierTotal = rows.reduce((s, r) => s + r.earlierTotal, 0);

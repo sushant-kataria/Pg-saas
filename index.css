@@ -100,8 +100,8 @@
   --card-foreground: #141413;
   --popover: #FFFFFF;
   --popover-foreground: #141413;
-  --primary: #141413;
-  --primary-foreground: #FAF9F5;
+  --primary: #00806E;
+  --primary-foreground: #FFFFFF;
   --secondary: #F0EEE6;
   --secondary-foreground: #141413;
   --muted: #F0EEE6;
@@ -111,10 +111,10 @@
   --destructive: #DC2626;
   --border: #E8E6DC;
   --input: #DEDCD1;
-  --ring: #16A34A;
-  --lavender: #DCF2E3;
-  --lavender-soft: #EEF8F1;
-  --lavender-foreground: #14532D;
+  --ring: #00806E;
+  --lavender: #CFF5EA;
+  --lavender-soft: #EAFBF6;
+  --lavender-foreground: #04302A;
 }
 
 .dark {
@@ -124,8 +124,8 @@
   --card-foreground: #ECECEA;
   --popover: #30302E;
   --popover-foreground: #ECECEA;
-  --primary: #ECECEA;
-  --primary-foreground: #1F1F1E;
+  --primary: #CFF5EA;
+  --primary-foreground: #04302A;
   --secondary: #2E2E2C;
   --secondary-foreground: #ECECEA;
   --muted: #2E2E2C;
@@ -135,7 +135,7 @@
   --destructive: #F87171;
   --border: #363634;
   --input: #3A3A37;
-  --ring: #7CC47F;
+  --ring: #7FD9C4;
   --lavender: #1F3322;
   --lavender-soft: #1A2A1C;
   --lavender-foreground: #A7DCAA;
@@ -230,7 +230,7 @@
   font-variant-numeric: tabular-nums;
 }
 :root:not(.dark) .owner {
-  --primary: #183f32;
+  --primary: #00806E;
   --background: #f8f7f3;
   --foreground: #191a18;
   --secondary: #eeeee7;
@@ -243,7 +243,7 @@
 .owner main button:active { opacity: .8; }
 .owner main button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .money-panel {
-  background: radial-gradient(ellipse at 100% 0, #37674f, transparent 72%), #12382d;
+  background: radial-gradient(ellipse at 100% 0, #00806E, transparent 72%), #04302A;
   color: white;
   border-radius: 1.6rem;
   padding: clamp(1.25rem, 4vw, 2rem);
@@ -264,7 +264,7 @@
 :root:not(.dark) :is(.owner,.tenant-portal,.workspace-sheet,.resident-sheet) {
   --background:#f6f3ec; --card:#fffdf8; --secondary:#eaeae2; --foreground:#14231b;
   --card-foreground:#14231b; --muted-foreground:#61645b; --border:#e2e0d6;
-  --primary:#153e30; --primary-foreground:white;
+  --primary:#00806E; --primary-foreground:white;
 }
 :is(.owner,.tenant-portal,.workspace-sheet,.resident-sheet) {
   --sage:#e0ebde; --sand:#f4e9ce; --amber:#85531f; --leaf:#dff0cf;
@@ -297,7 +297,7 @@
   display:inline-block; font-size:10.5px; font-weight:700; letter-spacing:.05em;
   color:var(--foreground); text-transform:uppercase; background:var(--leaf); border-radius:24px; padding:6px 10px;
 }
-.pine,.owner .money-panel { color:#fffdf8; background:#123c2e; }
+.pine,.owner .money-panel { color:#fffdf8; background:#04302A; }
 .sage { background:var(--sage); }
 .sand { background:var(--sand); }
 .amber { color:var(--amber); }

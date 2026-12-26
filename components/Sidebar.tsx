@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Users, BedDouble, Wallet, FileWarning, Settings, LogOut, X, Receipt, Inbox, BookOpen } from 'lucide-react';
+import { LayoutDashboard, Users, BedDouble, Wallet, FileWarning, Settings, LogOut, X, Receipt, Inbox, BookOpen, FileText, ListChecks } from 'lucide-react';
 
 import BrandWordmark from './BrandWordmark';
 import ThemeToggle from './ThemeToggle';
@@ -25,6 +25,8 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
     { icon: Users, label: 'Tenants', path: '/tenants' },
     { icon: BedDouble, label: 'Rooms', path: '/rooms' },
     { icon: Wallet, label: 'Payments', path: '/payments' },
+    { icon: FileText, label: 'Invoices', path: '/invoices' },
+    { icon: ListChecks, label: 'Setup guide', path: '/setup' },
     { icon: Receipt, label: 'Expenses', path: '/expenses' },
     { icon: FileWarning, label: 'Complaints', path: '/complaints' },
   ] : [
@@ -37,7 +39,7 @@ const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       isOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
     )}>
       <div className="h-16 px-6 flex items-center justify-between border-b border-border">
-        <BrandWordmark markClassName="size-[3.75rem]" textClassName="text-lg" />
+        <BrandWordmark className="h-10" />
         <Button variant="ghost" size="icon" onClick={onClose} className="md:hidden">
           <X className="size-5" />
         </Button>

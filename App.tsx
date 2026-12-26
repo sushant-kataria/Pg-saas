@@ -29,6 +29,9 @@ const MonthRegister = lazy(() => import('./pages/MonthRegister'));
 const TenantApplicationForm = lazy(() => import('./pages/TenantApplicationForm'));
 const CaretakerHome = lazy(() => import('./pages/CaretakerHome'));
 const TenantPayments = lazy(() => import('./pages/TenantPayments'));
+const StartPg = lazy(() => import('./pages/StartPg'));
+const SetupGuide = lazy(() => import('./pages/SetupGuide'));
+const Invoices = lazy(() => import('./pages/Invoices'));
 const TenantComplaints = lazy(() => import('./pages/TenantComplaints'));
 
 const ScreenLoading: React.FC = () => (
@@ -99,6 +102,7 @@ const RoleRoute: React.FC<{
     if (role === 'tenant') return <Navigate to="/my-dashboard" replace />;
     if (role === 'owner') return <Navigate to="/dashboard" replace />;
     if (role === 'caretaker') return <Navigate to="/caretaker" replace />;
+    if (role === 'none') return <Navigate to="/start" replace />;
     return <Navigate to="/login" replace />;
   }
 
@@ -119,6 +123,7 @@ const RoleBasedRedirect: React.FC = () => {
   if (role === 'tenant') return <Navigate to="/my-dashboard" replace />;
   if (role === 'owner') return <Navigate to="/dashboard" replace />;
   if (role === 'caretaker') return <Navigate to="/caretaker" replace />;
+  if (role === 'none') return <Navigate to="/start" replace />;
 
   return <Navigate to="/" replace />;
 };
@@ -158,6 +163,11 @@ const PostLoginRedirect: React.FC = () => {
     }
   }
 
+  if (session && role === 'none') {
+    const open = new Set(['/start', '/apply', '/accept-invite']);
+    if (!open.has(location.pathname)) return <Navigate to="/start" replace />;
+  }
+
   if (session && role === 'tenant') {
     const tenantBypassPages = new Set(['/dashboard', '/register', '/tenants', '/applications', '/rooms', '/payments', '/expenses', '/complaints', '/settings', '/', '/login', '/auth', '/login/owner', '/admin']);
     if (tenantBypassPages.has(location.pathname) || location.pathname.startsWith('/tenants/')) {
@@ -185,6 +195,7 @@ const HomeRoute: React.FC = () => {
   if (session || isDemo) {
     if (role === 'owner') return <Navigate to="/dashboard" replace />;
     if (role === 'caretaker') return <Navigate to="/caretaker" replace />;
+    if (role === 'none') return <Navigate to="/start" replace />;
     if (role === 'tenant') return <Navigate to="/my-dashboard" replace />;
   }
   return <Navigate to="/login" replace />;
@@ -299,6 +310,30 @@ const AppRoutes: React.FC = () => {
             </ProtectedRoute>
           }
         />
+
+        <Route
+          path="/invoices"
+          element={
+            <ProtectedRoute>
+              <RoleRoute allowed="owner">
+                <Layout><Invoices /></Layout>
+              </RoleRoute>
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/setup"
+          element={
+            <ProtectedRoute>
+              <RoleRoute allowed="owner">
+                <Layout><SetupGuide /></Layout>
+              </RoleRoute>
+            </ProtectedRoute>
+          }
+        />
+
+        {/* Signed in, no PG yet */}
+        <Route path="/start" element={<ProtectedRoute><StartPg /></ProtectedRoute>} />
 
         {/* Caretaker (view-only) */}
         <Route

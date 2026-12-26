@@ -1,3 +1,5 @@
+import { compareRoomNumbers } from '../lib/rent';
+import { floorLabel } from '../lib/rooms';
 
 import React, { useMemo, useState } from 'react';
 import FlipCard, { BackLine, FlipHint } from '../components/FlipCard';
@@ -58,12 +60,7 @@ const Rooms: React.FC = () => {
           capacity: r.capacity || 1,
           currentOccupancy: r.current_occupancy || 0,
         }))
-        .sort((a, b) => {
-          const na = parseInt(String(a.number || '0'), 10);
-          const nb = parseInt(String(b.number || '0'), 10);
-          if (!Number.isNaN(na) && !Number.isNaN(nb) && na !== nb) return na - nb;
-          return String(a.number || '').localeCompare(String(b.number || ''));
-        }),
+        .sort((a, b) => compareRoomNumbers(a.number, b.number)),
     [roomsRaw]
   );
 
@@ -103,17 +100,10 @@ const Rooms: React.FC = () => {
   const getRoomMetrics = (room: Room) => {
     const cap =
       Number(room.capacity) ||
-      (room.type?.toLowerCase().includes('double')
-        ? 2
-        : room.type?.toLowerCase().includes('triple')
-        ? 3
-        : 1);
+      1;
     const occupants = getOccupants(room.number);
     const dbOcc = Number(room.currentOccupancy ?? 0);
-    const isSingleFullDouble =
-      cap === 2 &&
-      occupants.length === 1 &&
-      (room.status === RoomStatus.OCCUPIED || Number(occupants[0]?.rentAmount || 0) >= 7500);
+    const isSingleFullDouble = occupants.some((t) => t.occupancy === 'whole_room');
     const effectiveOccupied = isSingleFullDouble
       ? cap
       : Math.min(cap, Math.max(occupants.length, dbOcc));
@@ -257,7 +247,7 @@ const Rooms: React.FC = () => {
         Vacancies by floor
         <select className="bg-card border border-border rounded-xl px-3 h-11" value={floor} onChange={e => setFloor(e.target.value)}>
           <option value="All">All floors</option>
-          {[...summary.floors].map(([key, free]) => <option value={key} key={key}>Floor {key} · {free} free</option>)}
+          {[...summary.floors].map(([key, free]) => <option value={key} key={key}>{key === 'Unassigned' ? 'No floor set' : `Floor ${key}`} · {free} free</option>)}
         </select>
       </label>
 
@@ -399,7 +389,7 @@ const Rooms: React.FC = () => {
                       Room {room.number}
                     </p>
                     <p className="text-xs text-muted-foreground truncate mt-0.5">
-                      {room.type} · Floor {room.floor}
+                      {room.type}{floorLabel(room.floor)}
                     </p>
                     <p className="flex gap-1 mt-2" aria-label={effectiveOccupied+' of '+cap+' beds used'}>
                       {Array.from({length: Math.min(cap,24)}, (_,i) => <span key={i} className={'h-1.5 w-6 rounded-full '+(i<effectiveOccupied?'bg-primary':'bg-secondary border border-border')}/>)}

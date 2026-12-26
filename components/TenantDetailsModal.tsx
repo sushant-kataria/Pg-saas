@@ -200,11 +200,7 @@ const TenantDetailsModal: React.FC<TenantDetailsModalProps> = ({ isOpen, onClose
     if (profile.application_token) {
       return buildApplicationFormLink(profile.application_token);
     }
-    if (profile.id) {
-      const link = await ensureTenantApplicationLink(profile.id);
-      return link;
-    }
-    return buildApplicationFormLink();
+    return ensureTenantApplicationLink(profile.id!);
   };
 
   const handleCopyFormLink = async () => {

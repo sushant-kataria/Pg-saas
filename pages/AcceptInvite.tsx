@@ -1,4 +1,3 @@
-import { PG_NAME } from '../lib/brand';
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -136,7 +135,7 @@ const AcceptInvite: React.FC = () => {
           <div className="flex justify-center mb-3">
             <BrandMark />
           </div>
-          <h1 className="text-2xl font-semibold text-foreground">Welcome to {PG_NAME}</h1>
+          <h1 className="text-2xl font-semibold text-foreground">Welcome to {preview?.pgName || 'your PG'}</h1>
           <p className="text-sm text-muted-foreground">
             Accept your tenant invitation to activate your resident portal.
           </p>

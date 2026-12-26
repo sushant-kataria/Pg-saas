@@ -3,7 +3,7 @@
 -- How PGs are kept apart:
 --   1. Every business table has a pg_id that can never be empty.
 --   2. The server (pg-api) works out the PG from the signed-in person, never from what the
---      browser sends, and adds that pg_id to every read and write (see scopedDb in index.ts).
+--      browser sends, and adds that pg_id to every read and write (see scopedDb in scope.ts).
 --   3. A record can only point at a tenant in the same PG: the foreign keys below include pg_id,
 --      so the database itself refuses a mix-up.
 --   4. The browser has no direct access to any table: row level security is on with no policies.
