@@ -1,49 +1,40 @@
 /**
- * NOT READY FOR MORE THAN ONE PG.
- * Copied from a single-PG app: every owner route reads and writes all rows.
- * Do not deploy this with real tenants until each query is limited to the
- * caller's own PG and the two-PG access test passes. See README.md.
+ * KirayePay server. One database holds many PGs; scope.ts keeps each request inside one of them.
+ * supabaseAdmin below only ever sees the signed-in person's PG. rootDb sees everything and is
+ * used for one thing: finding out which PG a login, a form link or an invitation belongs to.
  */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
 import { createRemoteJWKSet, jwtVerify } from "npm:jose@5.9.6";
 import { buildModelList, generateWithFallback } from "./gemini.ts";
 import { isKycPending, mobileKey, phoneMatches } from "./kyc.ts";
+import { currentPg, enterPg, runInScope, scopedClient } from "./scope.ts";
+import { indiaMonth, indiaToday } from "./dates.ts";
+import {
+  baseRentFor, canTakeWhole, findRoomType, parseRoomTypes, type Occupancy, type RoomType,
+} from "./rent-rules.ts";
+import {
+  buyerOf, depositLines, GST_FREE_RENT_LIMIT, INVOICE_KINDS, rentLines, sellerOf, type InvoiceKind,
+} from "./invoices.ts";
 
 const WORKOS_CLIENT_ID = Deno.env.get("WORKOS_CLIENT_ID") || "";
 if (!WORKOS_CLIENT_ID) throw new Error("Set the WORKOS_CLIENT_ID secret.");
 const WORKOS_API_KEY = Deno.env.get("WORKOS_API_KEY") || "";
 const GEMINI_API_KEY = Deno.env.get("GEMINI_API_KEY") || "";
 
-// TODO: replace with owner memberships per PG.
-const ADMIN_EMAILS = new Set(
-  (Deno.env.get("ADMIN_EMAILS") || "")
-  .split(",")
-  .map((e) => e.trim().toLowerCase())
-  .filter(Boolean)
-);
-// View-only staff logins (the PG caretaker). Kept in the CARETAKER_EMAILS secret,
-// comma separated, so the address is not written in the code. These
-// logins can read rooms, tenants, payments and room history and nothing else:
-// every other route answers 403 (see the caretaker gate after authenticateRequest).
-const CARETAKER_EMAILS = new Set(
-  (Deno.env.get("CARETAKER_EMAILS") || "")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean)
-);
-/** Addresses that may never be used for a tenant record or tenant login. */
-function isReservedEmail(email: string | null | undefined): boolean {
+/** Addresses of this PG's owner and caretakers, which can't also be a resident's login. */
+async function isReservedEmail(email: string | null | undefined): Promise<boolean> {
   if (!email) return false;
-  const e = email.toLowerCase().trim();
-  return ADMIN_EMAILS.has(e) || CARETAKER_EMAILS.has(e);
+  const { data, error } = await rootDb.from("pg_members").select("id")
+    .eq("pg_id", currentPg()).eq("email", email.toLowerCase().trim()).limit(1);
+  if (error) throw new HttpError("Could not verify email. Try again.", 503);
+  return (data || []).length > 0;
 }
 /** Tables a caretaker may read through GET /admin/table. */
 const CARETAKER_TABLES = new Set(["rooms", "tenants", "payments", "room_history"]);
 /** Tenant fields a caretaker never receives (ID scans, private details, login links). */
 const CARETAKER_HIDDEN_TENANT_FIELDS = [
   "email",
-  "auth_user_id",
   "workos_user_id",
   "address",
   "home_address",
@@ -65,6 +56,7 @@ const CARETAKER_HIDDEN_TENANT_FIELDS = [
   "has_photo",
   "has_id_file_1",
   "has_id_file_2",
+  "deposit_deduction_reason",
 ];
 /**
  * Whether the KYC form is still to be filled goes out as one yes/no value, worked
@@ -77,19 +69,39 @@ function caretakerTenantRow(row: any) {
 }
 /** Tenant columns too big for lists: the photo and the two ID scans (about 7 MB in all). */
 const TENANT_HEAVY_COLUMNS = ["photo", "id_file_1", "id_file_2"] as const;
-/**
- * Every other tenants column, for list loads. Postgres then never reads the big
- * columns at all. Add a new tenants column here too, or lists won't show it.
- */
 function depositMethod(value: unknown): string {
   if (value === "Cash" || value === "UPI" || value === "Bank transfer") return value;
-  throw new HttpError("Confirm how the ₹2,000 deposit was paid. Refresh the app if this option is missing.", 400);
+  throw new HttpError("Choose how the deposit was paid: cash, UPI or bank transfer.", 400);
 }
 
+/**
+ * The deposit fields for a tenant who is joining. The amount is whatever the owner took; when
+ * the screen sends none, it is the PG's usual deposit. Zero means no deposit was taken.
+ */
+function depositFields(body: Record<string, any>, settings: PgSettings, joinDate: string | null) {
+  const raw = body.depositAmount ?? settings.default_deposit;
+  const amount = Number(raw);
+  if (raw === "" || !Number.isFinite(amount) || amount < 0 || amount > 10_000_000) {
+    throw new HttpError("Enter the deposit amount, or 0 if there is none.", 400);
+  }
+  if (amount === 0) return {};
+  const today = indiaToday();
+  return {
+    deposit_amount: amount,
+    deposit_method: depositMethod(body.depositMethod),
+    deposit_received_at: joinDate && joinDate <= today ? joinDate : today,
+  };
+}
+
+/**
+ * Every tenants column but the big ones, for list loads. Postgres then never reads the big
+ * columns at all. Add a new tenants column here too, or lists won't show it.
+ */
 const TENANT_LIST_COLUMNS = [
   "deposit_amount", "deposit_received_at", "deposit_method", "deposit_refunded_at", "deposit_refund_method",
-  "id", "owner_id", "name", "roomNumber", "joinDate", "status", "rentStatus",
-  "phone", "email", "rentAmount", "created_at", "auth_user_id", "address",
+  "deposit_deduction", "deposit_deduction_reason", "due_on_first",
+  "id", "name", "roomNumber", "joinDate", "status", "rentStatus",
+  "phone", "email", "rentAmount", "created_at", "address",
   "application_status", "id_type_1", "id_type_2", "home_address",
   "emergency_name", "emergency_phone", "office_name", "office_address",
   "father_name", "workos_user_id", "rejected_at", "approved_at", "left_date",
@@ -102,13 +114,9 @@ async function withHeavyFlags(rows: any[]): Promise<any[]> {
   const present: Record<string, Set<string>> = {};
   await Promise.all(
     TENANT_HEAVY_COLUMNS.map(async (col) => {
-      const { data, error } = await supabaseAdmin
-        .from("tenants")
-        .select("id")
-        .not(col, "is", null)
-        .neq(col, "");
-      if (error) throw new HttpError(error.message, 500);
-      present[col] = new Set((data || []).map((r: any) => String(r.id)));
+      const found = await readAll(() =>
+        supabaseAdmin.from("tenants").select("id").not(col, "is", null).neq(col, ""));
+      present[col] = new Set(found.map((r: any) => String(r.id)));
     })
   );
   return rows.map((r) => ({
@@ -130,9 +138,10 @@ const GEMINI_FALLBACK_MODELS = (
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 
-const supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+const rootDb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
+const supabaseAdmin = scopedClient(rootDb);
 
 const JWKS = createRemoteJWKSet(
   new URL(`https://api.workos.com/sso/jwks/${WORKOS_CLIENT_ID}`)
@@ -210,7 +219,11 @@ async function resolveWorkosEmail(
 interface VerifiedCaller {
   workosUserId: string;
   email: string | null;
-  role: "owner" | "tenant" | "caretaker";
+  /** none: signed in, but not part of any PG yet. */
+  role: "owner" | "tenant" | "caretaker" | "none";
+  tenantId: number | null;
+  /** True when this login may start a PG of its own. */
+  canStartPg: boolean;
 }
 
 async function authenticateRequest(req: Request): Promise<VerifiedCaller> {
@@ -235,42 +248,62 @@ async function authenticateRequest(req: Request): Promise<VerifiedCaller> {
 
   const verifiedEmail = await resolveWorkosEmail(sub, payload);
 
-  // Checked first, so a caretaker login can never be treated as owner or tenant.
-  if (verifiedEmail && CARETAKER_EMAILS.has(verifiedEmail)) {
-    return { workosUserId: sub, email: verifiedEmail, role: "caretaker" };
-  }
-
-  const { data: adminRow, error: adminErr } = await supabaseAdmin
-    .from("app_admins")
-    .select("workos_user_id, email")
-    .eq("workos_user_id", sub)
-    .maybeSingle();
-
-  if (adminErr) {
-    console.error("app_admins lookup error:", adminErr);
-    throw new HttpError("Authorization lookup failed.", 500);
-  }
-
-  if (adminRow) {
-    return {
-      workosUserId: sub,
-      email: verifiedEmail || adminRow.email || null,
-      role: "owner",
-    };
-  }
-
-  if (verifiedEmail && ADMIN_EMAILS.has(verifiedEmail)) {
-    await supabaseAdmin
-      .from("app_admins")
-      .upsert(
-        { workos_user_id: sub, email: verifiedEmail },
-        { onConflict: "workos_user_id" }
-      );
-    return { workosUserId: sub, email: verifiedEmail, role: "owner" };
-  }
-
   if (!verifiedEmail) throw new HttpError("Verify your email before signing in.", 403);
-  return { workosUserId: sub, email: verifiedEmail, role: "tenant" };
+  const base = { workosUserId: sub, email: verifiedEmail };
+
+  // Staff first, so an owner or caretaker is never treated as a resident.
+  const member = await findMember(sub, verifiedEmail);
+  if (member) {
+    enterPg(member.pg_id);
+    return { ...base, role: member.role, tenantId: null, canStartPg: false };
+  }
+
+  const tenant = await findResident(sub, verifiedEmail);
+  if (tenant) {
+    enterPg(tenant.pg_id);
+    const lives = tenant.status !== "Left" &&
+      tenant.application_status !== "pending" && tenant.application_status !== "rejected";
+    return { ...base, role: "tenant", tenantId: Number(tenant.id), canStartPg: !lives };
+  }
+  return { ...base, role: "none", tenantId: null, canStartPg: true };
+}
+
+/** The PG this login runs. An email added before the first sign-in is tied to the login here. */
+async function findMember(sub: string, email: string) {
+  const fields = "id, pg_id, role, workos_user_id";
+  const linked = await rootDb.from("pg_members").select(fields).eq("workos_user_id", sub).maybeSingle();
+  if (linked.error) throw new HttpError("Authorization lookup failed.", 500);
+  if (linked.data) return linked.data;
+  const { data, error } = await rootDb.from("pg_members").update({ workos_user_id: sub })
+    .eq("email", email).is("workos_user_id", null).select(fields).maybeSingle();
+  if (error) throw new HttpError("Authorization lookup failed.", 500);
+  return data;
+}
+
+/**
+ * The resident record for this login. Someone can have lived in more than one PG, so the place
+ * they live in now comes before one they left or only applied to.
+ */
+async function findResident(sub: string, email: string) {
+  const fields = "id, pg_id, status, application_status, workos_user_id";
+  const [linked, byEmail] = await Promise.all([
+    rootDb.from("tenants").select(fields).eq("workos_user_id", sub),
+    rootDb.from("tenants").select(fields).eq("email", email).is("workos_user_id", null),
+  ]);
+  if (linked.error || byEmail.error) throw new HttpError("Authorization lookup failed.", 500);
+  const rank = (t: any) =>
+    (t.status === "Left" ? 8 : 0) +
+    (t.application_status === "rejected" ? 4 : t.application_status === "pending" ? 2 : 0) +
+    (t.workos_user_id ? 0 : 1);
+  const best = [...(linked.data || []), ...(byEmail.data || [])]
+    .sort((a: any, b: any) => rank(a) - rank(b) || Number(a.id) - Number(b.id))[0];
+  if (!best) return null;
+  if (!best.workos_user_id) {
+    const { error } = await rootDb.from("tenants").update({ workos_user_id: sub })
+      .eq("id", best.id).eq("email", email).is("workos_user_id", null);
+    if (error) throw new HttpError("Could not link this login. Try again.", 500);
+  }
+  return best;
 }
 
 class HttpError extends Error {
@@ -283,7 +316,7 @@ class HttpError extends Error {
 
 // Prepare a passwordless identity, never a session. Only verified sign-in links it.
 async function prepareResident(email: string) {
-  if (!WORKOS_API_KEY || isReservedEmail(email) || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+  if (!WORKOS_API_KEY || (await isReservedEmail(email)) || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
   try {
     const { data: row, error } = await supabaseAdmin.from("tenants")
       .select("status,application_status,application_submitted_at,workos_user_id")
@@ -311,87 +344,46 @@ async function prepareResident(email: string) {
 }
 
 async function findCallerTenant(caller: VerifiedCaller) {
-  const { data: byWorkos, error: byWorkosErr } = await supabaseAdmin
-    .from("tenants")
-    .select("*")
-    .eq("workos_user_id", caller.workosUserId)
-    .maybeSingle();
-
-  if (byWorkosErr) throw new HttpError(byWorkosErr.message, 500);
-  if (byWorkos) return byWorkos;
-
-  if (caller.email) {
-    const { data: byEmail, error: byEmailErr } = await supabaseAdmin
-      .from("tenants")
-      .select("*")
-      .eq("email", caller.email)
-      .maybeSingle();
-
-    if (byEmailErr) throw new HttpError(byEmailErr.message, 500);
-    if (byEmail) {
-      if (byEmail.workos_user_id && byEmail.workos_user_id !== caller.workosUserId) return null;
-      if (!byEmail.workos_user_id) {
-        const { data: linked } = await supabaseAdmin
-          .from("tenants")
-          .update({ workos_user_id: caller.workosUserId })
-          .eq("id", byEmail.id).eq("email", caller.email).is("workos_user_id", null)
-          .select("id").maybeSingle();
-        if (!linked) return await supabaseAdmin.from("tenants").select("*")
-          .eq("workos_user_id", caller.workosUserId).maybeSingle().then(r => r.data);
-      }
-      return byEmail;
-    }
-  }
-
-  return null;
+  if (!caller.tenantId) return null;
+  const { data, error } = await supabaseAdmin.from("tenants").select("*")
+    .eq("id", caller.tenantId).maybeSingle();
+  if (error) throw new HttpError(error.message, 500);
+  return data;
 }
 
-interface RentRates {
-  single: number;
-  doubleBed: number;
-  doubleWhole: number;
-  tripleBed: number;
-  geyser: number;
+interface PgSettings {
+  pgName: string;
+  address: string;
+  managerName: string;
+  managerPhone: string;
+  room_types: RoomType[];
+  geyser_charge: number;
+  default_deposit: number;
+  rent_due_rule: "joining" | "first";
+  gstin: string | null;
+  pan: string | null;
+  sac_code: string | null;
+  invoice_note: string | null;
 }
 
-const DEFAULT_RENT_RATES: RentRates = {
-  single: 6500,
-  doubleBed: 4500,
-  doubleWhole: 8000,
-  tripleBed: 3500,
-  geyser: 300,
-};
-
-type Occupancy = "bed" | "whole_room";
-
-async function getRentRates(): Promise<RentRates> {
-  const { data } = await supabaseAdmin
-    .from("settings")
-    .select("*")
-    .order("id", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  const num = (v: unknown, fallback: number) =>
-    v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : fallback;
+async function getSettings(): Promise<PgSettings> {
+  const { data, error } = await supabaseAdmin.from("settings").select("*").single();
+  if (error || !data) throw new HttpError("Could not read the PG's settings. Try again.", 500);
   return {
-    single: num(data?.rate_single, DEFAULT_RENT_RATES.single),
-    doubleBed: num(data?.rate_double_bed, DEFAULT_RENT_RATES.doubleBed),
-    doubleWhole: num(data?.rate_double_whole, DEFAULT_RENT_RATES.doubleWhole),
-    tripleBed: num(data?.rate_triple_bed, DEFAULT_RENT_RATES.tripleBed),
-    geyser: num(data?.geyser_charge, DEFAULT_RENT_RATES.geyser),
+    ...data,
+    geyser_charge: Number(data.geyser_charge || 0),
+    default_deposit: Number(data.default_deposit || 0),
   };
 }
 
-function baseRentFor(roomType: string, occupancy: Occupancy, rates: RentRates): number | null {
-  switch (roomType) {
-    case "Single":
-      return rates.single;
-    case "Double":
-      return occupancy === "whole_room" ? rates.doubleWhole : rates.doubleBed;
-    case "Triple":
-      return rates.tripleBed;
-    default:
-      return null;
+/** Reads every row, past the 1,000 a single request returns. */
+async function readAll(query: () => any): Promise<any[]> {
+  const rows: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await query().order("id", { ascending: true }).range(from, from + 999);
+    if (error) throw new HttpError(error.message, 500);
+    rows.push(...(data || []));
+    if ((data || []).length < 1000) return rows;
   }
 }
 
@@ -418,20 +410,20 @@ function parseOccupancy(v: unknown): Occupancy {
  */
 async function resolveTenantRent(
   t: { roomNumber?: string | null; occupancy?: string | null; uses_geyser?: boolean | null; rent_override?: number | null },
-  rates?: RentRates
+  settings?: PgSettings
 ): Promise<number | null> {
   if (t.rent_override !== null && t.rent_override !== undefined && Number.isFinite(Number(t.rent_override))) {
     return Number(t.rent_override);
   }
   const room = await getRoomByNumber(t.roomNumber);
   if (!room) return null;
-  const r = rates || (await getRentRates());
-  const base = baseRentFor(String(room.type || ""), parseOccupancy(t.occupancy), r);
+  const s = settings || (await getSettings());
+  const base = baseRentFor(findRoomType(s.room_types, room.type), parseOccupancy(t.occupancy));
   if (base === null) return null;
-  return base + (t.uses_geyser ? r.geyser : 0);
+  return base + (t.uses_geyser ? s.geyser_charge : 0);
 }
 
-/** A double room taken whole by one tenant can't take a second tenant, and the other way round. */
+/** A shared room taken whole by one tenant can't take a second tenant, and the other way round. */
 async function assertRoomFits(
   roomNumber: string | null | undefined,
   tenantId: number | number[] | null,
@@ -443,10 +435,15 @@ async function assertRoomFits(
     .from("tenants")
     .select("id, name, occupancy")
     .eq("roomNumber", clean)
-    .neq("status", "Left");
+    .neq("status", "Left")
+    .or("application_status.is.null,application_status.neq.pending");
   const skip = new Set((Array.isArray(tenantId) ? tenantId : tenantId ? [tenantId] : []).map(Number));
   const list = (others || []).filter((o: any) => !skip.has(Number(o.id)));
   const whole = list.find((o: any) => o.occupancy === "whole_room");
+  const room = await getRoomByNumber(clean);
+  if (!whole && occupancy === "bed" && room && list.length >= Number(room.capacity)) {
+    throw new HttpError(`Room ${clean} is full. Pick another room.`, 409);
+  }
   if (whole) {
     throw new HttpError(`Room ${clean} is taken as a whole room by ${whole.name}.`, 409);
   }
@@ -466,28 +463,23 @@ async function recomputeRoomOccupancy(roomNumber: string | null | undefined) {
     .from("tenants")
     .select("id, rentAmount, occupancy")
     .eq("roomNumber", roomRow.number)
-    .neq("status", "Left");
+    .neq("status", "Left")
+    .or("application_status.is.null,application_status.neq.pending");
   const list = active || [];
   const cap = Number(roomRow.capacity || 1);
   const takenWhole = list.some((t: any) => t.occupancy === "whole_room");
-  const legacyWhole =
-    cap === 2 && list.length === 1 && list[0].occupancy == null && Number(list[0].rentAmount || 0) >= 7500;
-  const nextOcc = takenWhole || legacyWhole ? cap : Math.min(cap, list.length);
-  const nextStatus = nextOcc === 0 ? "Available" : nextOcc >= cap ? "Occupied" : "Available";
+  const nextOcc = takenWhole ? cap : Math.min(cap, list.length);
+  const nextStatus = nextOcc >= cap ? "Occupied" : nextOcc === 0 && roomRow.status === "Maintenance"
+    ? "Maintenance" : "Available";
   await supabaseAdmin
     .from("rooms")
     .update({ current_occupancy: nextOcc, status: nextStatus })
     .eq("id", roomRow.id);
 }
 
-// Kept for older call sites: the delta is ignored and the room is recounted instead.
-async function adjustRoomOccupancy(roomNumber: string | null | undefined, _delta: number) {
-  await recomputeRoomOccupancy(roomNumber);
-}
-
 /** Sets this month's rent snapshot for one tenant (used when a rent change should apply now). */
 async function setCurrentMonthRentSnapshot(tenantRow: any, rent: number) {
-  const month = new Date().toISOString().slice(0, 7);
+  const month = indiaMonth();
   const { data: stay } = await supabaseAdmin
     .from("room_history")
     .select("id")
@@ -604,10 +596,10 @@ async function relocateTenant(
 }
 
 function parseEffectiveMonth(raw: unknown): string {
-  return typeof raw === "string" && /^\d{4}-\d{2}$/.test(raw) ? raw : new Date().toISOString().slice(0, 7);
+  return typeof raw === "string" && /^\d{4}-\d{2}$/.test(raw) ? raw : indiaMonth();
 }
 
-let lastSnapshotCheck = { month: "", at: 0 };
+const lastSnapshotCheck = new Map<number, { month: string; at: number }>();
 
 /**
  * Makes sure every active tenant has a rent snapshot for the current month. Dues are worked out
@@ -615,29 +607,26 @@ let lastSnapshotCheck = { month: "", at: 0 };
  * change made during the month would rewrite what this month was billed.
  */
 async function ensureMonthlySnapshots() {
-  const month = new Date().toISOString().slice(0, 7);
-  if (lastSnapshotCheck.month === month && Date.now() - lastSnapshotCheck.at < 60_000) return;
-  lastSnapshotCheck = { month, at: Date.now() };
+  const month = indiaMonth();
+  const pg = currentPg();
+  const last = lastSnapshotCheck.get(pg);
+  if (last?.month === month && Date.now() - last.at < 60_000) return;
+  lastSnapshotCheck.set(pg, { month, at: Date.now() });
 
-  const [tenRes, histRes] = await Promise.all([
-    supabaseAdmin
-      .from("tenants")
-      .select("id, name, phone, roomNumber, rentAmount, status, application_status")
-      .neq("status", "Left")
-      .not("roomNumber", "is", null),
-    supabaseAdmin
-      .from("room_history")
-      .select("tenant_id")
-      .eq("billing_month", month)
-      .eq("event_type", "Stay"),
+  const [tenants, stays] = await Promise.all([
+    readAll(() => supabaseAdmin.from("tenants")
+      .select("id, name, phone, roomNumber, rentAmount, joinDate, application_status")
+      .neq("status", "Left").not("roomNumber", "is", null)),
+    readAll(() => supabaseAdmin.from("room_history").select("id, tenant_id")
+      .eq("billing_month", month).eq("event_type", "Stay")),
   ]);
-  if (tenRes.error || histRes.error) return;
-  const have = new Set((histRes.data || []).map((h: any) => String(h.tenant_id)));
-  const missing = (tenRes.data || []).filter(
+  const have = new Set(stays.map((h: any) => String(h.tenant_id)));
+  const missing = tenants.filter(
     (t: any) =>
       t.roomNumber &&
       t.application_status !== "pending" &&
       t.application_status !== "rejected" &&
+      String(t.joinDate || "").slice(0, 7) <= month &&
       !have.has(String(t.id))
   );
   if (missing.length === 0) return;
@@ -653,17 +642,6 @@ async function ensureMonthlySnapshots() {
       notes: "Monthly rent snapshot",
     }))
   );
-}
-
-function getCapacityForType(type: string): number {
-  switch (type) {
-    case "Double":
-      return 2;
-    case "Triple":
-      return 3;
-    default:
-      return 1;
-  }
 }
 
 function generateInviteToken(): string {
@@ -702,7 +680,7 @@ async function ownerMobile(value: unknown, exclude?: number) {
 async function findTenantByRoomAndPhone(room: string, phone: string) {
   const matches = await currentMobileMatches(phone);
   if (!matches.length) return null;
-  if (matches.length !== 1 || (room && String(matches[0].roomNumber || "") !== room)) {
+  if (matches.length !== 1 || (room && String(matches[0].roomNumber || "").toLowerCase() !== room.toLowerCase())) {
     throw new HttpError("Check the room and mobile or ask the office for your personal KYC link.", 409);
   }
   const { data, error } = await supabaseAdmin.from("tenants").select("*")
@@ -746,8 +724,8 @@ async function uploadPaymentScreenshot(tenantId: number, dataUrl: string): Promi
   }
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const path = `${tenantId}/${crypto.randomUUID()}.${SCREENSHOT_TYPES[mime]}`;
-  const { error } = await supabaseAdmin.storage
+  const path = `${currentPg()}/${tenantId}/${crypto.randomUUID()}.${SCREENSHOT_TYPES[mime]}`;
+  const { error } = await rootDb.storage
     .from(SCREENSHOT_BUCKET)
     .upload(path, bytes, { contentType: mime, upsert: false });
   if (error) {
@@ -782,13 +760,12 @@ async function insertPaymentForTenant(
       type: opts.type,
       method: opts.method,
       notes: opts.notes,
-      owner_id: tenantRow.owner_id || null,
     })
     .select("*")
     .single();
   if (insErr) throw new HttpError(insErr.message, 500);
 
-  const currentCalMonth = new Date().toISOString().slice(0, 7);
+  const currentCalMonth = indiaMonth();
   if (opts.type === "Rent" && opts.billingMonth >= currentCalMonth && tenantRow.status !== "Left") {
     const { data: monthPays } = await supabaseAdmin
       .from("payments")
@@ -827,7 +804,7 @@ async function refreshTenantRentStatus(tenantId: unknown) {
       .eq("id", id)
       .maybeSingle();
     if (!t || t.status === "Left") return;
-    const month = new Date().toISOString().slice(0, 7);
+    const month = indiaMonth();
     const { data: pays } = await supabaseAdmin
       .from("payments")
       .select("amount, type")
@@ -864,6 +841,116 @@ function tableNamesParam(url: URL): string[] {
   return [...new Set(raw)];
 }
 
+/** What every screen may know about the signed-in person's PG. */
+async function pgSummary() {
+  const [{ data, error }, s] = await Promise.all([
+    rootDb.from("pgs").select("public_code, plan_status, paid_until").eq("id", currentPg()).single(),
+    getSettings(),
+  ]);
+  if (error) throw new HttpError("Could not read the PG. Try again.", 500);
+  return {
+    id: currentPg(),
+    name: s.pgName,
+    address: s.address,
+    managerName: s.managerName,
+    managerPhone: s.managerPhone,
+    publicCode: data.public_code,
+    planStatus: data.plan_status,
+    paidUntil: data.paid_until,
+  };
+}
+
+function newPublicCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(10));
+  return Array.from(bytes, (b) => "abcdefghijklmnopqrstuvwxyz0123456789"[b % 36]).join("");
+}
+
+/** The PG a public form link belongs to, from the code in that link. */
+async function enterPgByCode(code: unknown): Promise<void> {
+  const clean = String(code || "").trim().toLowerCase();
+  if (!/^[a-z0-9]{10}$/.test(clean)) {
+    throw new HttpError("This link is incomplete. Ask your PG office to send it again.", 400);
+  }
+  const { data, error } = await rootDb.from("pgs").select("id").eq("public_code", clean).maybeSingle();
+  if (error) throw new HttpError("Could not open the form. Try again.", 503);
+  if (!data) throw new HttpError("This link doesn't match any PG. Ask your PG office to send it again.", 404);
+  enterPg(data.id);
+}
+
+/** The PG a tenant's own form link belongs to. Returns false when the link is no longer valid. */
+async function enterPgByToken(table: "tenants" | "invitations", token: string): Promise<boolean> {
+  const column = table === "tenants" ? "application_token" : "token";
+  const { data, error } = await rootDb.from(table).select("pg_id").eq(column, token).maybeSingle();
+  if (error) throw new HttpError("Could not open the link. Try again.", 503);
+  if (!data) return false;
+  enterPg(data.pg_id);
+  return true;
+}
+
+function roomTypesFrom(raw: unknown): RoomType[] {
+  try {
+    return parseRoomTypes(raw);
+  } catch (e) {
+    throw new HttpError((e as Error).message, 400);
+  }
+}
+
+function amountFrom(raw: unknown, label: string): number {
+  const v = raw === undefined || raw === null || raw === "" ? 0 : Number(raw);
+  if (!Number.isFinite(v) || v < 0 || v > 10_000_000) throw new HttpError(`Check the ${label}.`, 400);
+  return v;
+}
+
+/** The PG details an owner types when starting and later in Settings. */
+function pgDetailsFrom(body: Record<string, any>) {
+  const pgName = String(body.pgName || "").trim();
+  if (!pgName || pgName.length > 120) throw new HttpError("Enter your PG's name.", 400);
+  const managerPhone = String(body.managerPhone || "").trim();
+  if (managerPhone && !mobileKey(managerPhone)) throw new HttpError("Enter a 10-digit mobile number.", 400);
+  return {
+    pgName,
+    address: String(body.address || "").trim().slice(0, 400),
+    managerName: String(body.managerName || "").trim().slice(0, 120),
+    managerPhone: managerPhone ? mobileKey(managerPhone) : "",
+    room_types: roomTypesFrom(body.room_types),
+    geyser_charge: amountFrom(body.geyser_charge, "geyser charge"),
+    default_deposit: amountFrom(body.default_deposit, "deposit amount"),
+    rent_due_rule: body.rent_due_rule === "first" ? "first" : "joining",
+  };
+}
+
+/** One room as typed by the owner. The type decides the beds; the rent comes from the type. */
+function roomRowFrom(raw: any, settings: PgSettings) {
+  const number = String(raw?.number || "").trim();
+  if (!number || number.length > 30) {
+    throw new HttpError("Give each room a number or name of up to 30 letters.", 400);
+  }
+  const type = findRoomType(settings.room_types, raw?.type);
+  if (!type) throw new HttpError(`Choose a room type for room ${number}.`, 400);
+  return {
+    number,
+    type: type.name,
+    capacity: type.beds,
+    price: type.bedRent,
+    floor: String(raw?.floor ?? "").trim().slice(0, 40) || null,
+    status: "Available",
+    current_occupancy: 0,
+  };
+}
+
+/** The months from one to the other, both included. */
+function monthsBetween(from: string, to: string): string[] {
+  const out: string[] = [];
+  let [y, m] = from.split("-").map(Number);
+  while (out.length < 24) {
+    const key = `${y}-${String(m).padStart(2, "0")}`;
+    if (key > to) break;
+    out.push(key);
+    if (++m > 12) { m = 1; y++; }
+  }
+  return out;
+}
+
 async function handleRequest(req: Request): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -879,6 +966,8 @@ async function handleRequest(req: Request): Promise<Response> {
       const token = url.searchParams.get("token")?.trim();
       if (!token) throw new HttpError("Missing invitation token.", 400);
 
+      if (!(await enterPgByToken("invitations", token))) return json({ found: false }, 404);
+      const { pgName } = await getSettings();
       const { data, error } = await supabaseAdmin
         .from("invitations")
         .select("id, tenant_name, tenant_email, is_accepted, expires_at")
@@ -893,10 +982,22 @@ async function handleRequest(req: Request): Promise<Response> {
         found: true,
         is_accepted: data.is_accepted,
         expired,
+        pgName,
         tenant_name: data.tenant_name,
         tenant_email_masked: maskEmail(data.tenant_email),
         expires_at: data.expires_at,
       });
+    }
+
+    // Public: which PG a form link is for, so the form can show its name.
+    if (method === "GET" && path === "/pg-name") {
+      const token = url.searchParams.get("token")?.trim();
+      if (token) {
+        if (!(await enterPgByToken("tenants", token))) return json({ found: false }, 404);
+      } else {
+        await enterPgByCode(url.searchParams.get("pg"));
+      }
+      return json({ found: true, pgName: (await getSettings()).pgName });
     }
 
     // Public: load prefilled application form.
@@ -909,6 +1010,7 @@ async function handleRequest(req: Request): Promise<Response> {
       const phoneDigits = mobileKey(url.searchParams.get("phone"));
 
       if (token) {
+        if (!(await enterPgByToken("tenants", token))) return json({ found: false }, 404);
         const { data, error } = await supabaseAdmin
           .from("tenants")
           .select(
@@ -923,6 +1025,7 @@ async function handleRequest(req: Request): Promise<Response> {
       }
 
       if (room && phoneDigits.length === 10) {
+        await enterPgByCode(url.searchParams.get("pg"));
         const matched = await findTenantByRoomAndPhone(room, phoneDigits);
         if (!matched) return json({ found: false }, 404);
         return json({
@@ -942,7 +1045,15 @@ async function handleRequest(req: Request): Promise<Response> {
     // Same response for every address. No code, tenant data or session is returned.
     if (method === "POST" && path === "/resident-login") {
       const body = await parseJson(req);
-      await prepareResident(String(body.email || "").trim().toLowerCase());
+      const email = String(body.email || "").trim().toLowerCase();
+      const { data } = email
+        ? await rootDb.from("tenants").select("pg_id").eq("email", email)
+            .neq("status", "Left").is("workos_user_id", null).order("id").limit(1).maybeSingle()
+        : { data: null };
+      if (data) {
+        enterPg(data.pg_id);
+        await prepareResident(email);
+      }
       return json({ ok: true });
     }
 
@@ -954,6 +1065,13 @@ async function handleRequest(req: Request): Promise<Response> {
     if (method === "POST" && path === "/application-form") {
       const body = await parseJson(req);
       const token = typeof body.token === "string" ? body.token.trim() : "";
+      if (token) {
+        if (!(await enterPgByToken("tenants", token))) {
+          throw new HttpError("This form link is no longer valid. Ask the PG office for a new one.", 404);
+        }
+      } else {
+        await enterPgByCode(body.pg);
+      }
       const input = {
         name: String(body.name || "").trim().toUpperCase(),
         father_name: String(body.fatherName || "").trim().toUpperCase(),
@@ -981,8 +1099,8 @@ async function handleRequest(req: Request): Promise<Response> {
       if (input.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)) {
         throw new HttpError("Enter a valid email for your sign-in codes.", 400);
       }
-      if (isReservedEmail(input.email)) {
-        throw new HttpError("This email is reserved for admin.", 403);
+      if (await isReservedEmail(input.email)) {
+        throw new HttpError("The PG office uses this email. Enter your own.", 403);
       }
 
       let existing: any = null;
@@ -1114,8 +1232,7 @@ async function handleRequest(req: Request): Promise<Response> {
           status: "Notice Period",
           application_status: "pending",
           application_token: newToken,
-          joinDate: nowIso.slice(0, 10),
-          owner_id: null,
+          joinDate: indiaToday(),
         })
         .select("id, name, roomNumber, application_status, application_submitted_at")
         .single();
@@ -1150,7 +1267,33 @@ async function handleRequest(req: Request): Promise<Response> {
         email: caller.email,
         role: caller.role,
         tenant,
+        canStartPg: caller.canStartPg,
+        pg: caller.role === "none" ? null : await pgSummary(),
       });
+    }
+
+    // A new owner starts their PG. The login becomes its owner.
+    if (method === "POST" && path === "/signup") {
+      if (caller.role === "owner" || caller.role === "caretaker") {
+        throw new HttpError("This login already runs a PG.", 409);
+      }
+      if (!caller.canStartPg) {
+        throw new HttpError("This email is a resident's login in a PG. Use another email for your own PG.", 409);
+      }
+      const details = pgDetailsFrom(await parseJson(req));
+      const { error } = await rootDb.rpc("create_pg", {
+        p_code: newPublicCode(), p_user: caller.workosUserId, p_email: caller.email, p_settings: details,
+      });
+      if (error) {
+        if (error.code === "23505") throw new HttpError("This login already runs a PG. Refresh the page.", 409);
+        console.error("create_pg failed:", error);
+        throw new HttpError("Could not create the PG. Try again.", 500);
+      }
+      return json({ ok: true }, 201);
+    }
+
+    if (caller.role === "none" && !path.startsWith("/admin") && path !== "/accept-invite" && path !== "/my/dashboard") {
+      throw new HttpError("Ask your PG office to add this email, then sign in again.", 403);
     }
 
     // Several tables in one call, so the app's first screen needs one request
@@ -1173,7 +1316,8 @@ async function handleRequest(req: Request): Promise<Response> {
           sub.search = "";
           sub.searchParams.set("name", name);
           if (liteNames.has(name)) sub.searchParams.set("lite", "1");
-          const res = await handleRequest(new Request(sub, { method: "GET", headers: req.headers }));
+          const res = await runInScope(() =>
+            handleRequest(new Request(sub, { method: "GET", headers: req.headers })));
           const body = await res.json().catch(() => null);
           if (res.ok) data[name] = body?.data ?? null;
           else errors[name] = body?.error || `Request failed (${res.status})`;
@@ -1187,6 +1331,11 @@ async function handleRequest(req: Request): Promise<Response> {
       const token = typeof body.token === "string" ? body.token.trim() : "";
       if (!token) throw new HttpError("Missing invitation token.", 400);
 
+      if (caller.role === "owner") throw new HttpError("This login runs a PG. Use another email.", 403);
+      if (caller.role === "none") {
+        if (!(await enterPgByToken("invitations", token))) throw new HttpError("Invalid invitation link.", 404);
+      }
+      // A resident already in a PG only finds that PG's invitations here.
       const { data: invite, error: invErr } = await supabaseAdmin
         .from("invitations")
         .select("*")
@@ -1267,9 +1416,9 @@ async function handleRequest(req: Request): Promise<Response> {
       } catch (e) {
         console.error("Monthly snapshot check failed:", e);
       }
-      const indiaMonth = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 7);
+      const thisMonth = indiaMonth();
 
-      const [paymentsRes, complaintsRes, claimsRes, historyRes, billedRes] = await Promise.all([
+      const [paymentsRes, complaintsRes, claimsRes, historyRes, billedRes, invoicesRes] = await Promise.all([
         supabaseAdmin
           .from("payments")
           .select("*")
@@ -1293,8 +1442,14 @@ async function handleRequest(req: Request): Promise<Response> {
         supabaseAdmin
           .from("room_history")
           .select("id")
-          .eq("billing_month", indiaMonth)
+          .eq("billing_month", thisMonth)
           .limit(1),
+        supabaseAdmin
+          .from("invoices")
+          .select("*")
+          .eq("tenant_id", tenant.id)
+          .eq("status", "issued")
+          .order("id", { ascending: false }),
       ]);
       // Without these the total would be wrong, so show an error instead of a wrong amount.
       const duesErr = paymentsRes.error || historyRes.error || billedRes.error;
@@ -1307,106 +1462,8 @@ async function handleRequest(req: Request): Promise<Response> {
         payments: paymentsRes.data || [],
         complaints: complaintsRes.data || [],
         claims: claimsRes.data || [],
+        invoices: invoicesRes.data || [],
       });
-    }
-
-    if (method === "POST" && path === "/my/application") {
-      if (caller.role === "owner") {
-        throw new HttpError("Admin accounts cannot submit tenant applications.", 403);
-      }
-      const body = await parseJson(req);
-
-      const existingByWorkos = await supabaseAdmin
-        .from("tenants")
-        .select("*")
-        .eq("workos_user_id", caller.workosUserId)
-        .maybeSingle();
-
-      if (existingByWorkos.data) {
-        return json({ tenant: existingByWorkos.data });
-      }
-
-      const rawEmail =
-        caller.email ||
-        (typeof body.email === "string" ? body.email.toLowerCase().trim() : "");
-      if (!rawEmail) {
-        throw new HttpError("Email is required for tenant application.", 400);
-      }
-      if (isReservedEmail(rawEmail)) {
-        throw new HttpError("This email is reserved for admin.", 403);
-      }
-
-      if (caller.email) {
-        const { data: existingByEmail } = await supabaseAdmin
-          .from("tenants")
-          .select("*")
-          .eq("email", caller.email)
-          .maybeSingle();
-
-        if (existingByEmail) {
-          if (
-            !existingByEmail.workos_user_id ||
-            existingByEmail.workos_user_id === caller.workosUserId
-          ) {
-            const { data: linked } = await supabaseAdmin
-              .from("tenants")
-              .update({ workos_user_id: caller.workosUserId })
-              .eq("id", existingByEmail.id)
-              .select("*")
-              .single();
-            return json({ tenant: linked || existingByEmail });
-          }
-          throw new HttpError(
-            "An application with this email is already linked to another login.",
-            409
-          );
-        }
-      }
-
-      const name = String(body.name || rawEmail.split("@")[0]).trim();
-      const homeAddress = String(body.homeAddress || "").trim();
-      const fatherName = String(body.fatherName || "").trim();
-
-      const row = {
-        name,
-        email: rawEmail,
-        phone: String(body.phone || "").trim(),
-        address: homeAddress,
-        home_address: homeAddress,
-        father_name: fatherName,
-        emergency_name: fatherName,
-        photo:
-          typeof body.photo === "string" && body.photo.startsWith("data:image")
-            ? body.photo
-            : null,
-        id_type_1: body.idType1 ? String(body.idType1) : null,
-        id_file_1:
-          typeof body.idFile1 === "string" && body.idFile1.startsWith("data:")
-            ? body.idFile1
-            : null,
-        id_type_2: body.idFile2 && body.idType2 ? String(body.idType2) : null,
-        id_file_2:
-          typeof body.idFile2 === "string" && body.idFile2.startsWith("data:")
-            ? body.idFile2
-            : null,
-        application_status: "pending",
-        status: "Notice Period",
-        rentStatus: "Pending",
-        roomNumber: null,
-        rentAmount: 0,
-        workos_user_id: caller.workosUserId,
-        joinDate: new Date().toISOString().split("T")[0],
-        owner_id: null,
-      };
-
-      const { data: inserted, error: insErr } = await supabaseAdmin
-        .from("tenants")
-        .insert(row)
-        .select("*")
-        .single();
-
-      if (insErr) throw new HttpError(insErr.message, 500);
-      return json({ tenant: inserted }, 201);
     }
 
     // A tenant reports a payment. It becomes a claim for the owner to check, not a payment.
@@ -1426,7 +1483,7 @@ async function handleRequest(req: Request): Promise<Response> {
       const billingMonth =
         typeof body.billingMonth === "string" && /^\d{4}-\d{2}$/.test(body.billingMonth.trim())
           ? body.billingMonth.trim()
-          : new Date().toISOString().slice(0, 7);
+          : indiaMonth();
       const utr = String(body.utr || "").trim().slice(0, 64) || null;
       const screenshot = typeof body.screenshot === "string" ? body.screenshot : "";
 
@@ -1487,9 +1544,8 @@ async function handleRequest(req: Request): Promise<Response> {
           description,
           priority,
           status: "Pending",
-          date: new Date().toISOString().slice(0, 10),
-          owner_id: tenant.owner_id || null,
-        })
+          date: indiaToday(),
+          })
         .select("*")
         .single();
 
@@ -1501,10 +1557,7 @@ async function handleRequest(req: Request): Promise<Response> {
     // here for the reads allowed by the caretaker gate above).
     if (path.startsWith("/admin")) {
       if (caller.role !== "owner" && caller.role !== "caretaker") {
-        throw new HttpError(
-          `Admin access required (WorkOS user ${caller.workosUserId} is not an authorized owner).`,
-          403
-        );
+        throw new HttpError("Sign in with the owner's login.", 403);
       }
 
       if (method === "GET" && path === "/admin/table") {
@@ -1529,17 +1582,12 @@ async function handleRequest(req: Request): Promise<Response> {
         // profile or the tenants list needs them.
         const lite = url.searchParams.get("lite") === "1";
         if (name === "tenants") {
-          const { data, error } = await supabaseAdmin
+          const data = await readAll(() => supabaseAdmin
             .from("tenants")
             .select(lite ? TENANT_LIST_COLUMNS : "*")
-            .or("application_status.is.null,application_status.neq.pending")
-            .order("id", { ascending: true });
-          if (error) throw new HttpError(error.message, 500);
-          if (caller.role === "caretaker") {
-            const rows = lite ? await withHeavyFlags(data || []) : data || [];
-            return json({ data: rows.map(caretakerTenantRow) });
-          }
-          return json({ data: lite ? await withHeavyFlags(data || []) : data || [] });
+            .or("application_status.is.null,application_status.neq.pending"));
+          const rows = lite ? await withHeavyFlags(data) : data;
+          return json({ data: caller.role === "caretaker" ? rows.map(caretakerTenantRow) : rows });
         }
         if (name === "applications") {
           const { data, error } = await supabaseAdmin
@@ -1551,20 +1599,10 @@ async function handleRequest(req: Request): Promise<Response> {
           return json({ data: lite ? await withHeavyFlags(data || []) : data || [] });
         }
         if (name === "payments") {
-          const { data, error } = await supabaseAdmin
-            .from("payments")
-            .select("*")
-            .order("id", { ascending: true });
-          if (error) throw new HttpError(error.message, 500);
-          return json({ data: data || [] });
+          return json({ data: await readAll(() => supabaseAdmin.from("payments").select("*")) });
         }
         if (name === "expenses") {
-          const { data, error } = await supabaseAdmin
-            .from("expenses")
-            .select("*")
-            .order("id", { ascending: true });
-          if (error) throw new HttpError(error.message, 500);
-          return json({ data: data || [] });
+          return json({ data: await readAll(() => supabaseAdmin.from("expenses").select("*")) });
         }
         if (name === "complaints") {
           const [compRes, tenRes] = await Promise.all([
@@ -1585,14 +1623,7 @@ async function handleRequest(req: Request): Promise<Response> {
           return json({ data: enriched });
         }
         if (name === "settings") {
-          const { data, error } = await supabaseAdmin
-            .from("settings")
-            .select("*")
-            .order("id", { ascending: true })
-            .limit(1)
-            .maybeSingle();
-          if (error) throw new HttpError(error.message, 500);
-          return json({ data: data || null });
+          return json({ data: await getSettings() });
         }
         if (name === "payment_claims") {
           const { data, error } = await supabaseAdmin
@@ -1604,13 +1635,14 @@ async function handleRequest(req: Request): Promise<Response> {
           return json({ data: data || [] });
         }
         if (name === "room_history") {
-          const { data, error } = await supabaseAdmin
-            .from("room_history")
-            .select("*")
-            .order("billing_month", { ascending: false })
-            .order("id", { ascending: false });
-          if (error) throw new HttpError(error.message, 500);
-          return json({ data: data || [] });
+          const rows = await readAll(() => supabaseAdmin.from("room_history").select("*"));
+          rows.sort((a, b) =>
+            String(b.billing_month || "").localeCompare(String(a.billing_month || "")) || Number(b.id) - Number(a.id));
+          return json({ data: rows });
+        }
+        if (name === "invoices") {
+          const rows = await readAll(() => supabaseAdmin.from("invoices").select("*"));
+          return json({ data: rows.reverse() });
         }
         throw new HttpError(`Unsupported table: ${name}`, 400);
       }
@@ -1618,11 +1650,13 @@ async function handleRequest(req: Request): Promise<Response> {
       const roomHistoryMatch = path.match(/^\/admin\/rooms\/([^/]+)\/history$/);
       if (method === "GET" && roomHistoryMatch) {
         const roomNumber = decodeURIComponent(roomHistoryMatch[1]).trim();
+        // Quoted, because owners can use commas, dots and brackets in a room name.
+        const quoted = `"${roomNumber.replace(/[\\"]/g, "\\$&")}"`;
         const [histRes, tenRes, payRes] = await Promise.all([
           supabaseAdmin
             .from("room_history")
             .select("*")
-            .or(`room_number.eq.${roomNumber},from_room.eq.${roomNumber},to_room.eq.${roomNumber}`)
+            .or(["room_number", "from_room", "to_room"].map((c) => `${c}.eq.${quoted}`).join(","))
             .order("billing_month", { ascending: false })
             .order("id", { ascending: false }),
           supabaseAdmin
@@ -1648,38 +1682,27 @@ async function handleRequest(req: Request): Promise<Response> {
         });
       }
 
-      if (method === "POST" && path === "/admin/rooms") {
+      // One room, or many at once. Either all of them are saved or none.
+      if (method === "POST" && (path === "/admin/rooms" || path === "/admin/rooms/bulk")) {
         const body = await parseJson(req);
-        const number = String(body.number || "").trim();
-        const type = String(body.type || "Single").trim();
-        const price = Number(body.price);
-        const floor = Number(body.floor ?? 1);
-        const status = String(body.status || "Available").trim();
-
-        if (!number) throw new HttpError("Room number is required.", 400);
-        if (!Number.isFinite(price) || price < 0) {
-          throw new HttpError("Valid room price is required.", 400);
+        const raw = path === "/admin/rooms" ? [body] : body.rooms;
+        if (!Array.isArray(raw) || raw.length === 0) throw new HttpError("Add at least one room.", 400);
+        if (raw.length > 200) throw new HttpError("Add up to 200 rooms at a time.", 400);
+        const settings = await getSettings();
+        const rows = raw.map((r) => roomRowFrom(r, settings));
+        const { data: taken, error: takenErr } = await supabaseAdmin.from("rooms").select("number");
+        if (takenErr) throw new HttpError(takenErr.message, 500);
+        const have = new Set((taken || []).map((r: any) => r.number.toLowerCase()));
+        for (const r of rows) {
+          if (have.has(r.number.toLowerCase())) throw new HttpError(`Room ${r.number} is already added.`, 409);
+          have.add(r.number.toLowerCase());
         }
-
-        const capacity = Number(body.capacity) || getCapacityForType(type);
-
-        const { data, error } = await supabaseAdmin
-          .from("rooms")
-          .insert({
-            number,
-            type,
-            price,
-            floor: Number.isFinite(floor) ? floor : 1,
-            status,
-            capacity,
-            current_occupancy: 0,
-            owner_id: null,
-          })
-          .select("*")
-          .single();
-
-        if (error) throw new HttpError(error.message, 500);
-        return json({ room: data }, 201);
+        const { data, error } = await supabaseAdmin.from("rooms").insert(rows).select("*");
+        if (error) {
+          throw new HttpError(error.code === "23505" ? "One of these rooms is already added." : error.message,
+            error.code === "23505" ? 409 : 500);
+        }
+        return json(path === "/admin/rooms" ? { room: data[0] } : { rooms: data }, 201);
       }
 
       const roomMatch = path.match(/^\/admin\/rooms\/(\d+)$/);
@@ -1687,11 +1710,25 @@ async function handleRequest(req: Request): Promise<Response> {
         const id = Number(roomMatch[1]);
         if (method === "PATCH") {
           const body = await parseJson(req);
+          const { data: room, error: roomErr } = await supabaseAdmin.from("rooms").select("*").eq("id", id).maybeSingle();
+          if (roomErr) throw new HttpError(roomErr.message, 500);
+          if (!room) throw new HttpError("Room not found.", 404);
           const updates: Record<string, unknown> = {};
-          if (typeof body.status === "string") updates.status = body.status;
-          if (body.price !== undefined) updates.price = Number(body.price);
-          if (typeof body.type === "string") updates.type = body.type;
-          if (body.floor !== undefined) updates.floor = Number(body.floor);
+          if (body.status !== undefined) {
+            if (!["Available", "Maintenance"].includes(body.status)) throw new HttpError("Unknown room status.", 400);
+            if (Number(room.current_occupancy) > 0) throw new HttpError(`Room ${room.number} has tenants in it.`, 409);
+            updates.status = body.status;
+          }
+          if (body.type !== undefined && body.type !== room.type) {
+            const type = findRoomType((await getSettings()).room_types, body.type);
+            if (!type) throw new HttpError("Choose one of your room types.", 400);
+            if (Number(room.current_occupancy) > 0) {
+              throw new HttpError(`Move the tenants out of room ${room.number} before changing its type.`, 409);
+            }
+            Object.assign(updates, { type: type.name, capacity: type.beds, price: type.bedRent });
+          }
+          if (body.floor !== undefined) updates.floor = String(body.floor ?? "").trim().slice(0, 40) || null;
+          if (Object.keys(updates).length === 0) return json({ room });
 
           const { data, error } = await supabaseAdmin
             .from("rooms")
@@ -1745,8 +1782,9 @@ async function handleRequest(req: Request): Promise<Response> {
         const phone = await ownerMobile(body.phone);
         const roomNumber = body.roomNumber ? String(body.roomNumber).trim() : null;
         const createRoom = await getRoomByNumber(roomNumber);
-        const occupancy: Occupancy =
-          createRoom?.type === "Double" ? parseOccupancy(body.occupancy) : "bed";
+        const settings = await getSettings();
+        const occupancy: Occupancy = canTakeWhole(findRoomType(settings.room_types, createRoom?.type))
+          ? parseOccupancy(body.occupancy) : "bed";
         const usesGeyser = Boolean(body.uses_geyser);
         const rentOverride =
           body.rent_override !== undefined && body.rent_override !== null && body.rent_override !== ""
@@ -1764,10 +1802,23 @@ async function handleRequest(req: Request): Promise<Response> {
           : Number(body.rentAmount) || 0;
         const joinDate =
           String(body.joinDate || "").trim() ||
-          new Date().toISOString().split("T")[0];
+          indiaToday();
 
         if (!name) throw new HttpError("Name is required.", 400);
-        if (email && (isReservedEmail(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        if (!isRealIsoDate(joinDate)) throw new HttpError("Enter a valid joining date.", 400);
+        // Someone who joined long ago is usually paid up to now, so rent counts from this month
+        // unless the owner picks an earlier one.
+        const joinMonth = joinDate.slice(0, 7);
+        const thisMonth = indiaMonth();
+        const rentFrom = joinMonth >= thisMonth ? joinMonth
+          : typeof body.rentFromMonth === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(body.rentFromMonth) &&
+              body.rentFromMonth >= joinMonth && body.rentFromMonth <= thisMonth
+            ? body.rentFromMonth : thisMonth;
+        const rentMonths = monthsBetween(rentFrom, rentFrom > thisMonth ? rentFrom : thisMonth);
+        if (rentMonths[rentMonths.length - 1] < thisMonth) {
+          throw new HttpError("Rent can be counted from up to 24 months back.", 400);
+        }
+        if (email && ((await isReservedEmail(email)) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
           throw new HttpError("Enter a valid resident email.", 400);
         }
         await checkNewLoginEmail(email);
@@ -1787,7 +1838,8 @@ async function handleRequest(req: Request): Promise<Response> {
         const { data: newTenant, error: tenErr } = await supabaseAdmin
           .from("tenants")
           .insert({
-            deposit_method: depositMethod(body.depositMethod),
+            ...depositFields(body, settings, joinDate),
+            due_on_first: settings.rent_due_rule === "first",
             name,
             email: email || null,
             phone,
@@ -1801,7 +1853,6 @@ async function handleRequest(req: Request): Promise<Response> {
             status: "Active",
             application_status: "approved",
             approved_at: new Date().toISOString(),
-            owner_id: null,
           })
           .select("*")
           .single();
@@ -1809,16 +1860,17 @@ async function handleRequest(req: Request): Promise<Response> {
         if (tenErr) throw new HttpError(tenErr.message, 500);
         if (roomNumber) {
           await recomputeRoomOccupancy(roomNumber);
-          await supabaseAdmin.from("room_history").insert({
+          const { error: stayErr } = await supabaseAdmin.from("room_history").insert(rentMonths.map((month) => ({
             room_number: roomNumber,
             tenant_id: newTenant.id,
             tenant_name: name,
             tenant_phone: phone || null,
-            billing_month: joinDate.slice(0, 7),
+            billing_month: month,
             event_type: "Stay",
             monthly_rent: rentAmount,
-            notes: `Added on ${joinDate}`,
-          });
+            notes: `Joined on ${joinDate}`,
+          })));
+          if (stayErr) throw new HttpError("The tenant was added, but their rent could not be started. Refresh and check.", 500);
         }
         return json({ tenant: newTenant }, 201);
       }
@@ -1854,7 +1906,7 @@ async function handleRequest(req: Request): Promise<Response> {
         const effectiveMonth =
           typeof body.effectiveMonth === "string" && /^\d{4}-\d{2}$/.test(body.effectiveMonth)
             ? body.effectiveMonth
-            : new Date().toISOString().slice(0, 7);
+            : indiaMonth();
         const moveCurrentMonthPayments = body.moveCurrentMonthPayments !== false;
         const moveNotes = String(body.notes || "").trim();
 
@@ -1877,8 +1929,10 @@ async function handleRequest(req: Request): Promise<Response> {
         }
 
         const destRoom = await getRoomByNumber(toRoomNumber);
+        if (!destRoom) throw new HttpError(`Add room ${toRoomNumber} first.`, 404);
+        const { room_types: roomTypes } = await getSettings();
         const nextOccupancy: Occupancy =
-          destRoom?.type === "Double"
+          canTakeWhole(findRoomType(roomTypes, destRoom.type))
             ? parseOccupancy(body.occupancy !== undefined ? body.occupancy : existing.occupancy)
             : "bed";
         const nextGeyser =
@@ -1925,9 +1979,10 @@ async function handleRequest(req: Request): Promise<Response> {
         if (roomA === roomB) throw new HttpError(`${a.name} and ${b.name} are both in Room ${roomA}.`, 400);
 
         const [roomRowA, roomRowB] = await Promise.all([getRoomByNumber(roomA), getRoomByNumber(roomB)]);
-        // Each keeps their own geyser and any custom rent; whole room only carries over into a double room.
-        const occA: Occupancy = roomRowB?.type === "Double" ? parseOccupancy(a.occupancy) : "bed";
-        const occB: Occupancy = roomRowA?.type === "Double" ? parseOccupancy(b.occupancy) : "bed";
+        // Each keeps their own geyser and any custom rent; whole room only carries over where it is offered.
+        const { room_types: roomTypes } = await getSettings();
+        const occA: Occupancy = canTakeWhole(findRoomType(roomTypes, roomRowB?.type)) ? parseOccupancy(a.occupancy) : "bed";
+        const occB: Occupancy = canTakeWhole(findRoomType(roomTypes, roomRowA?.type)) ? parseOccupancy(b.occupancy) : "bed";
         await assertRoomFits(roomB, [idA, idB], occA);
         await assertRoomFits(roomA, [idA, idB], occB);
 
@@ -1960,7 +2015,7 @@ async function handleRequest(req: Request): Promise<Response> {
         const leftDate =
           typeof body.leftDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.leftDate.trim())
             ? body.leftDate.trim()
-            : new Date().toISOString().slice(0, 10);
+            : indiaToday();
         const outNotes = String(body.notes || "").trim();
 
         const { data: existing, error: exErr } = await supabaseAdmin
@@ -2049,7 +2104,7 @@ async function handleRequest(req: Request): Promise<Response> {
           p_expected: expected, p_reason: reason,
         });
         if (error) throw new HttpError("Could not verify the rent charge. Refresh and check the balance.", 500);
-        if (!data) throw new HttpError("Check for a changed charge, credit, payment or pending claim before waiving rent.", 409);
+        if (!data) throw new HttpError("Check for an invoice, a changed charge, a payment or a pending claim for this month first.", 409);
         return json({ waived: true });
       }
 
@@ -2057,14 +2112,115 @@ async function handleRequest(req: Request): Promise<Response> {
       if (method === "POST" && refundMatch) {
         if (caller.role !== "owner") throw new HttpError("Owner access required.", 403);
         const body = await parseJson(req);
+        const id = Number(refundMatch[1]);
+        const { data: held, error: heldErr } = await supabaseAdmin.from("tenants")
+          .select("deposit_amount").eq("id", id).maybeSingle();
+        if (heldErr) throw new HttpError(heldErr.message, 500);
+        const deposit = Number(held?.deposit_amount || 0);
+        const deduction = amountFrom(body.deduction, "amount kept back");
+        const reason = String(body.reason || "").trim().slice(0, 120);
+        if (deduction > deposit) throw new HttpError("You can't keep back more than the deposit.", 400);
+        if (deduction > 0 && !reason) throw new HttpError("Say why part of the deposit is kept back.", 400);
         const { data, error } = await supabaseAdmin.from("tenants")
-          .update({ deposit_refund_method: depositMethod(body.method) })
-          .eq("id", Number(refundMatch[1])).eq("status", "Left")
-          .eq("deposit_amount", 2000).is("deposit_refunded_at", null)
+          .update({
+            deposit_refunded_at: new Date().toISOString(),
+            deposit_refund_method: deduction === deposit ? null : depositMethod(body.method),
+            deposit_deduction: deduction,
+            deposit_deduction_reason: deduction > 0 ? reason : null,
+          })
+          .eq("id", id).eq("status", "Left")
+          .gt("deposit_amount", 0).is("deposit_refunded_at", null)
           .select("*").maybeSingle();
         if (error) throw new HttpError(error.message, 500);
         if (!data) throw new HttpError("No outstanding deposit for this former resident. Refresh the profile.", 409);
         return json({ tenant: data });
+      }
+
+      // Makes the month's rent invoices, a deposit receipt or a refund note. Tenants who already
+      // have one are left alone, so pressing the button twice is harmless.
+      if (method === "POST" && path === "/admin/invoices") {
+        const body = await parseJson(req);
+        const kind = body.kind as InvoiceKind;
+        if (!INVOICE_KINDS.includes(kind)) throw new HttpError("Unknown invoice type.", 400);
+        const month = kind === "rent" ? String(body.month || "") : null;
+        if (month !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new HttpError("Choose a month.", 400);
+        const ids = Array.isArray(body.tenantIds) ? new Set(body.tenantIds.map(Number)) : null;
+        if (kind !== "rent" && !ids?.size) throw new HttpError("Choose a tenant.", 400);
+
+        if (kind === "rent" && month === indiaMonth()) await ensureMonthlySnapshots();
+        const settings = await getSettings();
+        const [tenants, rooms, charges, existing] = await Promise.all([
+          readAll(() => supabaseAdmin.from("tenants").select(TENANT_LIST_COLUMNS)),
+          readAll(() => supabaseAdmin.from("rooms").select("*")),
+          kind === "rent"
+            ? readAll(() => supabaseAdmin.from("room_history").select("id, tenant_id, room_number, monthly_rent, event_type")
+                .eq("billing_month", month).in("event_type", ["Stay", "Transferred", "Moved Out"]))
+            : Promise.resolve([]),
+          readAll(() => {
+            const q = supabaseAdmin.from("invoices").select("id, tenant_id").eq("kind", kind).eq("status", "issued");
+            return month ? q.eq("billing_month", month) : q;
+          }),
+        ]);
+        const done = new Set(existing.map((i: any) => Number(i.tenant_id)));
+        const created: any[] = [];
+        const skipped: Array<{ tenantId: number; name: string; reason: string }> = [];
+        for (const t of tenants) {
+          const id = Number(t.id);
+          if (ids && !ids.has(id)) continue;
+          const skip = (reason: string) => skipped.push({ tenantId: id, name: t.name, reason });
+          if (done.has(id)) {
+            if (ids) skip("Already made.");
+            continue;
+          }
+          let lines;
+          let room = t.roomNumber;
+          if (kind === "rent") {
+            const mine = charges.filter((h: any) => Number(h.tenant_id) === id);
+            const charge = Math.max(0, ...mine.map((h: any) => Number(h.monthly_rent || 0)));
+            if (charge <= 0) {
+              if (ids) skip("No rent is charged for this month.");
+              continue;
+            }
+            if (settings.gstin && charge > GST_FREE_RENT_LIMIT) {
+              skip("Rent is above ₹20,000, so it may need a GST tax invoice. Ask your CA.");
+              continue;
+            }
+            room = mine.find((h: any) => h.event_type === "Stay")?.room_number || room;
+            const type = findRoomType(settings.room_types, rooms.find((r: any) => r.number === room)?.type);
+            const custom = t.rent_override !== null && t.rent_override !== undefined;
+            lines = rentLines(charge, custom ? null : baseRentFor(type, parseOccupancy(t.occupancy)),
+              t.uses_geyser ? settings.geyser_charge : 0);
+          } else {
+            if (Number(t.deposit_amount || 0) <= 0) { skip("No deposit was taken."); continue; }
+            if (kind === "deposit_refund" && !t.deposit_refunded_at) { skip("The deposit isn't returned yet."); continue; }
+            lines = depositLines(t, kind);
+          }
+          const { data: inv, error } = await supabaseAdmin.rpc("issue_invoice", {
+            p_tenant: id, p_kind: kind, p_month: month, p_date: indiaToday(), p_lines: lines,
+            p_total: lines.reduce((sum, l) => sum + l.amount, 0),
+            p_seller: sellerOf(settings), p_buyer: buyerOf(t, room),
+          });
+          if (error) {
+            if (error.code === "23505") { skip("Already made."); continue; }
+            console.error("issue_invoice failed:", error);
+            throw new HttpError(`${created.length} made. Something went wrong after that. Try again to make the rest.`, 500);
+          }
+          created.push(Array.isArray(inv) ? inv[0] : inv);
+        }
+        return json({ created, skipped }, 201);
+      }
+
+      const cancelInvoiceMatch = path.match(/^\/admin\/invoices\/(\d+)\/cancel$/);
+      if (method === "POST" && cancelInvoiceMatch) {
+        const body = await parseJson(req);
+        const reason = String(body.reason || "").trim().slice(0, 200);
+        if (!reason) throw new HttpError("Say why this is cancelled.", 400);
+        const { data, error } = await supabaseAdmin.from("invoices")
+          .update({ status: "cancelled", cancel_reason: reason, cancelled_at: new Date().toISOString() })
+          .eq("id", Number(cancelInvoiceMatch[1])).eq("status", "issued").select("*").maybeSingle();
+        if (error) throw new HttpError(error.message, 500);
+        if (!data) throw new HttpError("Invoice not found, or already cancelled.", 404);
+        return json({ invoice: data });
       }
 
       const tenantMatch = path.match(/^\/admin\/tenants\/(\d+)$/);
@@ -2128,15 +2284,23 @@ async function handleRequest(req: Request): Promise<Response> {
           }
           if (body.email !== undefined) {
             const email = String(body.email || "").toLowerCase().trim();
-            if (isReservedEmail(email)) throw new HttpError("Enter a resident email.", 400);
+            if (await isReservedEmail(email)) throw new HttpError("Enter a resident email.", 400);
             await checkNewLoginEmail(email, Number(id));
             updates.email = email || null;
+            // A new email means a new login: the old one must stop opening this record.
+            if (updates.email !== existing.email) updates.workos_user_id = null;
           }
           if (body.rentAmount !== undefined) {
             updates.rentAmount = Number(body.rentAmount) || 0;
           }
-          if (body.joinDate !== undefined) updates.joinDate = String(body.joinDate);
-          if (body.status !== undefined) updates.status = String(body.status);
+          if (body.joinDate !== undefined) {
+            if (!isRealIsoDate(String(body.joinDate))) throw new HttpError("Enter a valid joining date.", 400);
+            updates.joinDate = String(body.joinDate);
+          }
+          if (body.status !== undefined) {
+            if (!["Active", "Notice Period", "Left"].includes(body.status)) throw new HttpError("Unknown status.", 400);
+            updates.status = body.status;
+          }
           if (body.rentStatus !== undefined) {
             updates.rentStatus = String(body.rentStatus);
           }
@@ -2175,6 +2339,8 @@ async function handleRequest(req: Request): Promise<Response> {
             body.occupancy !== undefined || body.uses_geyser !== undefined || body.rent_override !== undefined;
           if (rentRulesTouched || roomChanged) {
             const nextRoom = await getRoomByNumber(nextRoomNumber);
+            if (roomChanged && nextRoomNumber && !nextRoom) throw new HttpError(`Add room ${nextRoomNumber} first.`, 404);
+            const wholeOffered = canTakeWhole(findRoomType((await getSettings()).room_types, nextRoom?.type));
             const merged = {
               roomNumber: nextRoomNumber,
               occupancy: (updates.occupancy ?? existing.occupancy) as string,
@@ -2183,7 +2349,7 @@ async function handleRequest(req: Request): Promise<Response> {
                 | number
                 | null,
             };
-            if (nextRoom?.type !== "Double" && merged.occupancy === "whole_room") {
+            if (!wholeOffered && merged.occupancy === "whole_room") {
               merged.occupancy = "bed";
               updates.occupancy = "bed";
             }
@@ -2203,7 +2369,7 @@ async function handleRequest(req: Request): Promise<Response> {
               tenant_id: existing.id,
               tenant_name: String(updates.name || existing.name),
               tenant_phone: String(updates.phone ?? existing.phone ?? ""),
-              billing_month: new Date().toISOString().slice(0, 7),
+              billing_month: indiaMonth(),
               event_type: nextRoomNumber ? "Transferred" : "Moved Out",
               from_room: existing.roomNumber || null,
               to_room: nextRoomNumber || null,
@@ -2213,14 +2379,14 @@ async function handleRequest(req: Request): Promise<Response> {
           }
 
           if (updates.status === "Left" && existing.status !== "Left") {
-            updates.left_date = new Date().toISOString().slice(0, 10);
+            updates.left_date = indiaToday();
             if (existing.roomNumber) {
               await supabaseAdmin.from("room_history").insert({
                 room_number: existing.roomNumber,
                 tenant_id: existing.id,
                 tenant_name: String(updates.name || existing.name),
                 tenant_phone: String(updates.phone ?? existing.phone ?? ""),
-                billing_month: new Date().toISOString().slice(0, 7),
+                billing_month: indiaMonth(),
                 event_type: "Moved Out",
                 from_room: existing.roomNumber,
                 monthly_rent: Number(updates.rentAmount ?? existing.rentAmount) || null,
@@ -2234,7 +2400,7 @@ async function handleRequest(req: Request): Promise<Response> {
             updates.rentStatus === "Paid" &&
             existing.rentStatus !== "Paid"
           ) {
-            const today = new Date().toISOString().split("T")[0];
+            const today = indiaToday();
             await supabaseAdmin.from("payments").insert({
               tenantId: existing.id,
               tenantName: updates.name || existing.name,
@@ -2244,7 +2410,6 @@ async function handleRequest(req: Request): Promise<Response> {
               date: today,
               type: "Rent",
               method: "Cash",
-              owner_id: existing.owner_id || null,
             });
           }
 
@@ -2281,6 +2446,8 @@ async function handleRequest(req: Request): Promise<Response> {
           if (!existing) throw new HttpError("Tenant not found.", 404);
 
           if (existing.deposit_amount) throw new HttpError("Keep the deposit history. Use move out instead of deleting this resident.", 409);
+          const { data: papers } = await supabaseAdmin.from("invoices").select("id").eq("tenant_id", id).limit(1);
+          if (papers?.length) throw new HttpError("This tenant has invoices. Use move out so the record is kept.", 409);
           const { data: deleted, error: delErr } = await supabaseAdmin
             .from("tenants")
             .delete()
@@ -2302,7 +2469,10 @@ async function handleRequest(req: Request): Promise<Response> {
         const roomNumber = String(body.roomNumber || "").trim();
         if (!roomNumber) throw new HttpError("Assign a room number before approving.", 400);
         const approveRoom = await getRoomByNumber(roomNumber);
-        const occupancy: Occupancy = approveRoom?.type === "Double" ? parseOccupancy(body.occupancy) : "bed";
+        if (!approveRoom) throw new HttpError(`Add room ${roomNumber} first.`, 404);
+        const settings = await getSettings();
+        const occupancy: Occupancy = canTakeWhole(findRoomType(settings.room_types, approveRoom.type))
+          ? parseOccupancy(body.occupancy) : "bed";
         const usesGeyser = Boolean(body.uses_geyser);
         const rentOverride =
           body.rent_override !== undefined && body.rent_override !== null && body.rent_override !== ""
@@ -2332,7 +2502,9 @@ async function handleRequest(req: Request): Promise<Response> {
           .from("tenants")
           .update({
             application_status: "approved",
-            ...(joining ? { deposit_method: depositMethod(body.depositMethod) } : {}),
+            ...(joining
+              ? { ...depositFields(body, settings, existing.joinDate), due_on_first: settings.rent_due_rule === "first" }
+              : {}),
             status: "Active",
             roomNumber,
             rentAmount,
@@ -2344,31 +2516,10 @@ async function handleRequest(req: Request): Promise<Response> {
           .eq("id", id);
         if (updErr) throw new HttpError(updErr.message, 500);
 
-        if (existing.roomNumber !== roomNumber) {
-          if (existing.roomNumber) {
-            await adjustRoomOccupancy(existing.roomNumber, -1);
-          }
-          const { data: roomData } = await supabaseAdmin
-            .from("rooms")
-            .select("*")
-            .eq("number", roomNumber)
-            .limit(1)
-            .maybeSingle();
-          if (roomData) {
-            await recomputeRoomOccupancy(roomNumber);
-          } else {
-            await supabaseAdmin.from("rooms").insert({
-              number: roomNumber,
-              type: "Single",
-              status: "Occupied",
-              price: rentAmount,
-              floor: 1,
-              capacity: 1,
-              current_occupancy: 1,
-              owner_id: null,
-            });
-          }
-          const currentBm = new Date().toISOString().slice(0, 7);
+        {
+          if (existing.roomNumber && existing.roomNumber !== roomNumber) await recomputeRoomOccupancy(existing.roomNumber);
+          await recomputeRoomOccupancy(roomNumber);
+          const currentBm = indiaMonth();
           const { data: existingStay } = await supabaseAdmin
             .from("room_history")
             .select("id")
@@ -2411,7 +2562,7 @@ async function handleRequest(req: Request): Promise<Response> {
         const body = await parseJson(req);
         const tenantId = Number(body.tenantId);
         const amount = Number(body.amount);
-        const date = String(body.date || "").trim() || new Date().toISOString().split("T")[0];
+        const date = String(body.date || "").trim() || indiaToday();
         const billingMonth =
           typeof body.billing_month === "string" && /^\d{4}-\d{2}$/.test(body.billing_month.trim())
             ? body.billing_month.trim()
@@ -2461,7 +2612,8 @@ async function handleRequest(req: Request): Promise<Response> {
         if (error) throw new HttpError(error.message, 500);
         if (!claim) throw new HttpError("Payment claim not found.", 404);
         if (!claim.screenshot_path) throw new HttpError("No screenshot was attached.", 404);
-        const { data: signed, error: signErr } = await supabaseAdmin.storage
+        if (!String(claim.screenshot_path).startsWith(`${currentPg()}/`)) throw new HttpError("Could not open the screenshot.", 500);
+        const { data: signed, error: signErr } = await rootDb.storage
           .from(SCREENSHOT_BUCKET)
           .createSignedUrl(claim.screenshot_path, 600);
         if (signErr || !signed?.signedUrl) {
@@ -2543,7 +2695,7 @@ async function handleRequest(req: Request): Promise<Response> {
           payment = await insertPaymentForTenant(tenantRow, {
             amount,
             billingMonth,
-            date: String(claim.created_at || reviewedAt).slice(0, 10),
+            date: indiaToday(new Date(claim.created_at || reviewedAt)),
             method: claim.method || "UPI",
             type: "Rent",
             notes: claim.utr ? `UTR ${claim.utr} (checked from tenant's screenshot)` : "Checked from tenant's report",
@@ -2650,7 +2802,7 @@ async function handleRequest(req: Request): Promise<Response> {
         const category = String(body.category || "Maintenance").trim();
         const date =
           String(body.date || "").trim() ||
-          new Date().toISOString().split("T")[0];
+          indiaToday();
         const description = String(body.description || "").trim();
 
         if (!title || !Number.isFinite(amount) || amount < 0) {
@@ -2665,7 +2817,6 @@ async function handleRequest(req: Request): Promise<Response> {
             category,
             date,
             description,
-            owner_id: null,
           })
           .select("*")
           .single();
@@ -2723,7 +2874,7 @@ async function handleRequest(req: Request): Promise<Response> {
       // already fixed by this month's snapshot, so the new rents count from next month.
       if (method === "POST" && path === "/admin/rent/recalculate") {
         await ensureMonthlySnapshots();
-        const rates = await getRentRates();
+        const settings = await getSettings();
         const { data: list, error } = await supabaseAdmin
           .from("tenants")
           .select("id, name, roomNumber, rentAmount, occupancy, uses_geyser, rent_override, status, application_status")
@@ -2734,7 +2885,7 @@ async function handleRequest(req: Request): Promise<Response> {
         for (const t of list || []) {
           if (t.application_status === "pending" || t.application_status === "rejected") continue;
           if (t.rent_override !== null && t.rent_override !== undefined) continue;
-          const next = await resolveTenantRent(t, rates);
+          const next = await resolveTenantRent(t, settings);
           if (next === null || Number(next) === Number(t.rentAmount || 0)) continue;
           changed.push({ id: t.id, name: t.name, from: Number(t.rentAmount || 0), to: next });
         }
@@ -2747,34 +2898,39 @@ async function handleRequest(req: Request): Promise<Response> {
 
       if (method === "PUT" && path === "/admin/settings") {
         const body = await parseJson(req);
-        const payload = {
-          id: Number(body.id) || 1,
-          pgName: String(body.pgName || "").trim(),
-          address: String(body.address || "").trim(),
-          defaultRentDay: Number(body.defaultRentDay) || 1,
-          managerName: String(body.managerName || "").trim(),
-          managerPhone: String(body.managerPhone || "").trim(),
+        const before = await getSettings();
+        const details = pgDetailsFrom({ ...before, ...body });
+        const code = (key: string, pattern: RegExp, message: string) => {
+          const v = String(body[key] ?? (before as any)[key] ?? "").trim().toUpperCase();
+          if (v && !pattern.test(v)) throw new HttpError(message, 400);
+          return v || null;
         };
-        const rateFields: Array<[string, string]> = [
-          ["rate_single", "rate_single"],
-          ["rate_double_bed", "rate_double_bed"],
-          ["rate_double_whole", "rate_double_whole"],
-          ["rate_triple_bed", "rate_triple_bed"],
-          ["geyser_charge", "geyser_charge"],
-        ];
-        for (const [key, col] of rateFields) {
-          if (body[key] !== undefined && body[key] !== null && body[key] !== "") {
-            const v = Number(body[key]);
-            if (!Number.isFinite(v) || v < 0) throw new HttpError("Rent rates must be numbers.", 400);
-            (payload as Record<string, unknown>)[col] = v;
+        const payload = {
+          ...details,
+          gstin: code("gstin", /^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/, "Check the GSTIN. It has 15 letters and numbers."),
+          pan: code("pan", /^[A-Z]{5}\d{4}[A-Z]$/, "Check the PAN. It has 10 letters and numbers."),
+          sac_code: code("sac_code", /^\d{4,8}$/, "The SAC code is 4 to 8 numbers."),
+          invoice_note: String(body.invoice_note ?? before.invoice_note ?? "").trim().slice(0, 300) || null,
+        };
+
+        // A type that rooms are using can change its rent, but not disappear or change its beds.
+        const { data: rooms, error: roomsErr } = await supabaseAdmin.from("rooms").select("id, number, type, capacity");
+        if (roomsErr) throw new HttpError(roomsErr.message, 500);
+        for (const r of rooms || []) {
+          const type = findRoomType(details.room_types, r.type);
+          if (!type) throw new HttpError(`Room ${r.number} is still a ${r.type}. Change that room's type first.`, 409);
+          if (type.beds !== Number(r.capacity)) {
+            throw new HttpError(`Room ${r.number} is a ${r.type} with ${r.capacity} beds. Add a new type instead of changing the beds.`, 409);
           }
         }
-        const { data, error } = await supabaseAdmin
-          .from("settings")
-          .upsert(payload)
-          .select("*")
-          .single();
+        const { data, error } = await supabaseAdmin.from("settings").update(payload).not("id", "is", null).select("*").single();
         if (error) throw new HttpError(error.message, 500);
+        for (const type of details.room_types) {
+          await supabaseAdmin.from("rooms").update({ type: type.name, price: type.bedRent }).ilike("type", type.name.replace(/[%_\\]/g, "\\$&"));
+        }
+        if (details.rent_due_rule !== before.rent_due_rule) {
+          await supabaseAdmin.from("tenants").update({ due_on_first: details.rent_due_rule === "first" }).neq("status", "Left");
+        }
         return json({ settings: data });
       }
 
@@ -2832,7 +2988,7 @@ async function handleRequest(req: Request): Promise<Response> {
         }
 
         const [tenRes, roomRes, payRes, expRes] = await Promise.all([
-          supabaseAdmin.from("tenants").select("name, roomNumber, status, rentStatus, phone, left_date"),
+          supabaseAdmin.from("tenants").select("name, roomNumber, status, rentStatus, left_date"),
           supabaseAdmin.from("rooms").select("number, type, status, price"),
           supabaseAdmin.from("payments").select("amount, billing_month, date, method"),
           supabaseAdmin.from("expenses").select("amount"),
@@ -2861,10 +3017,10 @@ CURRENT STATUS:
 - Total All-Time Expenses: ₹${totalExpenses}
 
 ACTIVE TENANTS:
-${activeTenantsList.map((t: any) => `- ${t.name} (Room ${t.roomNumber}): ${t.status}, Rent: ${t.rentStatus}, Phone: ${t.phone || "N/A"}`).join("\n")}
+${activeTenantsList.map((t: any) => `- ${t.name} (Room ${t.roomNumber}): ${t.status}, Rent: ${t.rentStatus}`).join("\n")}
 
 FORMER / LEFT TENANTS:
-${leftTenantsList.map((t: any) => `- ${t.name} (Room ${t.roomNumber}, Left: ${t.left_date || "Oct 2026"}): Phone: ${t.phone || "N/A"}`).join("\n")}
+${leftTenantsList.map((t: any) => `- ${t.name} (Room ${t.roomNumber}, Left: ${t.left_date || "date not recorded"})`).join("\n")}
 
 ROOM LIST:
 ${roomsList.map((r: any) => `- ${r.number} (${r.type}): ${r.status}, ₹${r.price}`).join("\n")}
@@ -2902,4 +3058,4 @@ Be concise, professional, and helpful.`;
   }
 }
 
-Deno.serve(handleRequest);
+Deno.serve((req) => runInScope(() => handleRequest(req)));
