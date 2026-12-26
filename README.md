@@ -12,7 +12,7 @@ Rent, rooms, tenants, dues, invoices and KYC for PG owners. One app, many PGs, e
 
 ## What doesn't exist yet
 
-- **No real owner or tenant can use it yet.** The website runs the made-up-data demo (`VITE_DEMO=1`, see `demo/README.md`). KirayePay's own Supabase project is set up and the server is on it, but it stays switched off until KirayePay has its own WorkOS project.
+- **No real owner or tenant can use it yet.** The website runs the made-up-data demo (`VITE_DEMO=1`, see `demo/README.md`), which also has a Vercel project and address of its own. KirayePay's own Supabase and WorkOS projects are set up. Real sign-up goes on once the WorkOS redirect address and the `WORKOS_API_KEY` secret are saved: then set `VITE_DEMO` to `0` on the main Vercel project and redeploy.
 - Two made-up PGs were checked on that Supabase project (`supabase/tests/live.ts`), with a stand-in for sign-in. Real WorkOS sign-in is untested.
 - Subscription charging: a PG has a `plan_status`, but there is no price, trial length or payment provider.
 - Adding a caretaker from the app, a sales page and the Android project.
