@@ -1,0 +1,50 @@
+/* The public homepage. Colours come from the app's own variables, so dark mode follows. */
+.home { min-height:100dvh; background:var(--background); color:var(--foreground); overflow-x:clip; }
+.home-wrap { width:100%; max-width:1120px; margin-inline:auto; padding-inline:20px; }
+.home-head { display:flex; align-items:center; justify-content:space-between; gap:16px; padding-block:18px; }
+.home h1 { font-size:clamp(2.6rem,11vw,4.6rem); line-height:1.02; letter-spacing:-.045em; font-weight:700; text-wrap:balance; }
+.home h2 { font-size:clamp(1.7rem,6vw,2.5rem); line-height:1.12; letter-spacing:-.03em; font-weight:700; text-wrap:balance; }
+.home-lead { margin-top:20px; font-size:1.2rem; line-height:1.5; color:var(--muted-foreground); max-width:32ch; }
+.home-actions { margin-top:28px; display:flex; flex-wrap:wrap; align-items:center; gap:10px 22px; }
+.home-demo { display:inline-flex; align-items:center; gap:8px; min-height:48px; font-weight:600; text-decoration:underline; text-underline-offset:5px; text-decoration-thickness:1.5px; }
+
+.home-hero { display:grid; gap:44px; padding-top:36px; }
+/* The green sheet behind the phone is torn at the bottom, like the receipt in the logo. */
+.home-stage { position:relative; display:flex; justify-content:center; padding:36px 24px 0; height:470px; overflow:hidden; border-radius:28px 28px 0 0; background:#00806E;
+  --tear:conic-gradient(from -45deg at bottom,#0000,#000 1deg 89deg,#0000 90deg) 50%/22px 100%; mask:var(--tear); -webkit-mask:var(--tear); }
+.home-phone { width:270px; flex:none; border:7px solid #04302A; border-bottom:0; border-radius:38px 38px 0 0; overflow:hidden; background:#F6F3EC; align-self:flex-start; }
+.home-phone img { width:100%; height:auto; display:block; }
+
+.home-features { display:grid; gap:52px; padding-block:88px; }
+.home-shot { height:360px; border-radius:24px; overflow:hidden; background:var(--lavender); display:flex; justify-content:center; padding:28px 28px 0; }
+.home-shot img { width:100%; max-width:270px; height:auto; align-self:flex-start; border-radius:20px 20px 0 0; }
+.home-shot-paper img { border-radius:6px; max-width:240px; }
+.home-features h2 { margin-top:22px; font-size:1.5rem; }
+.home-features article p { margin-top:8px; color:var(--muted-foreground); max-width:42ch; }
+.home-note { font-size:.9rem; color:var(--muted-foreground); }
+
+.home-steps { background:#04302A; color:#fff; padding-block:72px; }
+.home-steps ol { margin-top:32px; display:grid; gap:0; counter-reset:s; }
+.home-steps li { counter-increment:s; display:grid; grid-template-columns:44px 1fr; align-content:start; padding-block:20px; border-top:1px dashed #CFF5EA55; }
+.home-steps li::before { content:counter(s); grid-row:span 2; font-size:1.7rem; line-height:1.1; font-weight:700; color:#CFF5EA; }
+.home-steps li strong { font-size:1.2rem; font-weight:600; }
+.home-steps li span { color:#CFE3DE; margin-top:4px; }
+.home-also { margin-top:24px; color:#CFE3DE; line-height:1.6; }
+.home-also strong { color:#fff; font-weight:600; }
+
+.home-price { padding-top:80px; }
+.home-price p,.home-end p { margin-top:12px; font-size:1.1rem; color:var(--muted-foreground); }
+.home-end { padding-block:80px; }
+.home-foot { display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--border); padding-block:18px 28px; color:var(--muted-foreground); }
+.home-foot button { min-height:44px; text-decoration:underline; text-underline-offset:4px; }
+.home a:focus-visible,.home-foot button:focus-visible { outline:3px solid var(--ring); outline-offset:4px; border-radius:6px; }
+
+@media (min-width:860px) {
+  .home-wrap { padding-inline:32px; }
+  .home-hero { grid-template-columns:1.05fr .95fr; align-items:center; gap:56px; padding-top:28px; }
+  .home-stage { height:600px; padding-top:52px; }
+  .home-phone { width:320px; }
+  .home-features { grid-template-columns:repeat(3,1fr); gap:32px; padding-block:112px 96px; }
+  .home-note { grid-column:1/-1; }
+  .home-steps ol { grid-template-columns:repeat(3,1fr); gap:32px; }
+}

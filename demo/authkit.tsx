@@ -56,6 +56,7 @@ export const AuthKitProvider: React.FC<{ children: React.ReactNode }> = ({ child
     isLoading: false,
     getAccessToken: async () => email,
     getSignInUrl: async () => '',
+    getSignUpUrl: async () => '',
     signIn: leave,
     signUp: leave,
     signOut: leave,

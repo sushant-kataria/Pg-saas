@@ -6,6 +6,7 @@ import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AuthKitProvider, useAuth as useWorkOSAuth } from '@workos-inc/authkit-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { useAppHandlers } from './hooks/useAppHandlers';
+import { SIGNUP_OPEN } from './lib/site';
 import { hideSplash, isNativeApp } from './lib/nativeApp';
 import { Loader2 } from 'lucide-react';
 import TenantLayout from './components/TenantLayout';
@@ -19,6 +20,7 @@ const Payments = lazy(() => import('./pages/Payments'));
 const Expenses = lazy(() => import('./pages/Expenses'));
 const Complaints = lazy(() => import('./pages/Complaints'));
 const Settings = lazy(() => import('./pages/Settings'));
+const Home = lazy(() => import('./pages/Home'));
 const Login = lazy(() => import('./pages/Login'));
 const TenantAuth = lazy(() => import('./pages/TenantAuth'));
 const AdminLogin = lazy(() => import('./pages/AdminLogin'));
@@ -180,8 +182,8 @@ const PostLoginRedirect: React.FC = () => {
 };
 
 /**
- * "/" sends the person to their own screen, or to sign in.
- * The KirayePay sales page will go here.
+ * "/" sends a signed-in person to their own screen. Everyone else sees the public homepage.
+ * The installed app and the demo have their own way in, so they skip it.
  */
 const HomeRoute: React.FC = () => {
   const { session, loading, isDemo, role } = useAuth();
@@ -198,8 +200,13 @@ const HomeRoute: React.FC = () => {
     if (role === 'none') return <Navigate to="/start" replace />;
     if (role === 'tenant') return <Navigate to="/my-dashboard" replace />;
   }
-  return <Navigate to="/login" replace />;
+  if (isNativeApp || __DEMO__) return <Navigate to="/login" replace />;
+  return <Home />;
 };
+
+/** The sign-in screens. Until sign-up is open they show the homepage with its "Opening soon" note. */
+const SignIn: React.FC<{ children: React.ReactNode }> = ({ children }) =>
+  SIGNUP_OPEN ? <>{children}</> : <Home asked />;
 
 /**
  * Main Application Routes
@@ -212,10 +219,10 @@ const AppRoutes: React.FC = () => {
       <Routes>
         {/* Public Routes */}
         <Route path="/" element={<HomeRoute />} />
-        <Route path="/login" element={<TenantAuth />} />
-        <Route path="/auth" element={<TenantAuth />} />
-        <Route path="/admin" element={<AdminLogin />} />
-        <Route path="/login/owner" element={<Login />} />
+        <Route path="/login" element={<SignIn><TenantAuth /></SignIn>} />
+        <Route path="/auth" element={<SignIn><TenantAuth /></SignIn>} />
+        <Route path="/admin" element={<SignIn><AdminLogin /></SignIn>} />
+        <Route path="/login/owner" element={<SignIn><Login /></SignIn>} />
         <Route path="/accept-invite" element={<AcceptInvite />} />
         <Route path="/apply" element={<TenantApplicationForm />} />
 

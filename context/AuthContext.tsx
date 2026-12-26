@@ -40,7 +40,7 @@ interface AuthContextType {
   loading: boolean;
   isDemo: boolean;
   signIn: (email?: string) => Promise<{ error: any }>;
-  startAdminSignIn: (email?: string) => Promise<void>;
+  startAdminSignIn: (email?: string, newAccount?: boolean) => Promise<void>;
   workosReady: boolean;
   signOut: () => Promise<void>;
   loginAsDemo: (demoRole: UserRole) => Promise<void>;
@@ -266,10 +266,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const startAdminSignIn = async (hintEmail?: string) => {
+  const startAdminSignIn = async (hintEmail?: string, newAccount = false) => {
     sessionStorage.setItem('pg_auth_intent', 'admin');
     try {
-      const url = await workos.getSignInUrl({
+      const url = await (newAccount ? workos.getSignUpUrl : workos.getSignInUrl)({
         state: { intent: 'admin' },
         ...(hintEmail ? { loginHint: hintEmail.trim() } : {}),
       });
@@ -281,7 +281,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.warn('[AUTH_SIGN_IN] getSignInUrl failed, trying workos.signIn:', urlErr);
     }
 
-    await workos.signIn({
+    await (newAccount ? workos.signUp : workos.signIn)({
       state: { intent: 'admin' },
       ...(hintEmail ? { loginHint: hintEmail.trim() } : {}),
     });
