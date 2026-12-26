@@ -2,7 +2,8 @@
  * Runs the two-PG check inside Supabase, against the real database and file storage.
  * Deploy it for a moment under the server's own name, pg-api, with an index.ts holding only:
  *   import { serveCheck } from "<this file>"; serveCheck("<a long random word>");
- * open the function's address with ?key=<that word>, then deploy the real server over it.
+ * open the function's address with ?key=<that word>&forceFunctionRegion=<the database's region>,
+ * since a server far from the database is too slow to finish in time, then deploy the real server over it.
  * It refuses to run once any PG is in the database.
  */
 import { call, realServe } from "./stand-in-login.ts";
@@ -32,6 +33,7 @@ async function checkLinks(link: string) {
 export function serveCheck(key: string) {
   realServe(async (req) => {
     if (new URL(req.url).searchParams.get("key") !== key) return new Response("Not found", { status: 404 });
+    await cleanUp(db); // whatever a check that was cut short left behind
     const { count } = await db.from("pgs").select("id", { count: "exact", head: true });
     if (count !== 0) return Response.json({ error: "There is already a PG here.", count }, { status: 409 });
     let result: Record<string, unknown>;
