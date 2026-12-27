@@ -6,6 +6,7 @@ const SAVED = 'kirayepay_demo_db';
 const DEFAULTS: Record<string, Row> = {
   pgs: { plan_status: 'trial', paid_until: null },
   pg_members: { workos_user_id: null },
+  plan_orders: { status: 'created', used_at: null, paid_at: null, gateway_payment_id: null },
   settings: { address: '', managerName: '', managerPhone: '', room_types: [], geyser_charge: 0, default_deposit: 0,
     rent_due_rule: 'joining', gstin: null, pan: null, sac_code: null, invoice_note: null },
   rooms: { price: 0, floor: null, status: 'Available', current_occupancy: 0 },

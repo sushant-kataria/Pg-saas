@@ -5,7 +5,9 @@ import BrandWordmark from '../components/BrandWordmark';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useAuth } from '../context/AuthContext';
-import { DEMO_URL, MONTHLY_PRICE, SHOW_PRICE, SIGNUP_OPEN } from '../lib/site';
+import { DEMO_URL, SHOW_PRICE, SIGNUP_OPEN } from '../lib/site';
+import { DATA_PROTECTION } from '../lib/dataProtection';
+import { PLANS, rupees, YEARLY_SAVING } from '../supabase/functions/pg-api/plans';
 import './home.css';
 
 const FEATURES = [
@@ -114,10 +116,17 @@ const Home: React.FC<{ asked?: boolean }> = ({ asked = false }) => {
           </div>
         </section>
 
+        <section className="home-wrap home-data">
+          <h2>How your data is protected</h2>
+          <dl>
+            {DATA_PROTECTION.map(([title, text]) => <div key={title}><dt>{title}</dt><dd>{text}</dd></div>)}
+          </dl>
+        </section>
+
         {SHOW_PRICE && (
           <section className="home-wrap home-price">
-            <h2>{MONTHLY_PRICE} a month for each PG</h2>
-            <p>One price, with every feature on this page.</p>
+            <h2>{rupees(PLANS.monthly.rupees)} a month, or {rupees(PLANS.yearly.rupees)} a year</h2>
+            <p>For each PG, with every feature on this page. Paying yearly saves {rupees(YEARLY_SAVING)}.</p>
           </section>
         )}
 

@@ -27,6 +27,9 @@ export interface PgInfo {
   paidUntil: string | null;
 }
 
+/** Set only while new owners have to pay before they create a PG. */
+export interface SignupBilling { paidPlan: string | null }
+
 const isRole = (r: unknown): r is UserRole => r === 'owner' || r === 'tenant' || r === 'caretaker' || r === 'none';
 
 interface AuthContextType {
@@ -35,6 +38,8 @@ interface AuthContextType {
   role: UserRole;
   /** The PG this person belongs to, once the server has said. */
   pg: PgInfo | null;
+  /** Null when no payment is needed. */
+  billing: SignupBilling | null;
   /** Ask the server again who this person is, after they create a PG. */
   refreshAccount: () => Promise<void>;
   loading: boolean;
@@ -109,18 +114,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isDemo, setIsDemo] = useState(() => isDemoMode());
   const [ready, setReady] = useState(false);
   const [pg, setPg] = useState<PgInfo | null>(null);
+  const [billing, setBilling] = useState<SignupBilling | null>(null);
 
   const forget = () => {
     clearSavedTables();
     clearRentRates();
     setPgName(null);
     setPg(null);
+    setBilling(null);
   };
 
   const readAccount = async () => {
-    const me = await apiRequest<{ role: UserRole; tenant: any; pg: PgInfo | null }>('/me');
+    const me = await apiRequest<{ role: UserRole; tenant: any; pg: PgInfo | null; billing?: SignupBilling | null }>('/me');
     setPgName(me?.pg?.name);
     setPg(me?.pg || null);
+    setBilling(me?.billing || null);
     return me;
   };
 
@@ -340,6 +348,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     user,
     role,
     pg,
+    billing,
     refreshAccount,
     loading: !ready,
     isDemo,

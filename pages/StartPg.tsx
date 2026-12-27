@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Navigate } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import BrandWordmark from '../components/BrandWordmark';
+import DataNote from '../components/DataNote';
+import PayForPlan from '../components/PayForPlan';
 import { ChargesDraft, ChargesFields, RoomTypeDraft, RoomTypesEditor, typesFrom } from '../components/PgSetupFields';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,7 +18,7 @@ const STEPS = ['Your PG', 'Room types and rent', 'Deposit and due date'];
 
 /** A signed-in person with no PG yet creates theirs here. */
 const StartPg: React.FC = () => {
-  const { user, role, signOut, refreshAccount } = useAuth();
+  const { user, role, billing, signOut, refreshAccount } = useAuth();
   const [step, setStep] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -67,6 +69,21 @@ const StartPg: React.FC = () => {
     onChange: (e: React.ChangeEvent<any>) => setPg({ ...pg, [key]: e.target.value }),
   });
 
+  const signedInAs = (
+    <p className="text-sm text-muted-foreground">
+      Signed in as {user?.email}. If you live in a PG, ask the owner to add this email to your record.{' '}
+      <button type="button" className="underline" onClick={signOut}>Sign out</button>
+    </p>
+  );
+
+  if (billing && !billing.paidPlan) {
+    return (
+      <main className="min-h-dvh bg-background text-foreground px-5 py-6">
+        <div className="max-w-md mx-auto space-y-6"><BrandWordmark /><PayForPlan /><DataNote />{signedInAs}</div>
+      </main>
+    );
+  }
+
   return (
     <main className="min-h-dvh bg-background text-foreground px-5 py-6">
       <div className="max-w-md mx-auto space-y-6">
@@ -107,10 +124,8 @@ const StartPg: React.FC = () => {
             </Button>
           </div>
         </form>
-        <p className="text-sm text-muted-foreground">
-          Signed in as {user?.email}. If you live in a PG, ask the owner to add this email to your record.{' '}
-          <button type="button" className="underline" onClick={signOut}>Sign out</button>
-        </p>
+        <DataNote />
+        {signedInAs}
       </div>
     </main>
   );

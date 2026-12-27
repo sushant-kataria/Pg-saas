@@ -13,8 +13,9 @@ Rent, rooms, tenants, dues, invoices and KYC for PG owners. One app, many PGs, e
 ## What doesn't exist yet
 
 - **Sign-up is open for testing only.** The main website shows the homepage (`pages/Home.tsx`), and its buttons open WorkOS, which still runs in its test environment. The made-up-data demo (`VITE_DEMO=1`, see `demo/README.md`) has a Vercel project and address of its own.
-- Two made-up PGs were checked on that Supabase project (`supabase/tests/live.ts`), with a stand-in for sign-in. The live WorkOS pages open and accept the redirect, but no real account has been through the app yet.
-- Subscription charging: a PG has a `plan_status`, but there is no price, trial length or payment provider.
+- Two made-up PGs were checked on that Supabase project (`supabase/tests/live.ts`), with a stand-in for sign-in. The live WorkOS pages open and accept the redirect, and a first real account has made its PG there.
+- **Payments are built but off.** They have been tested only against a made-up Razorpay, never the real one. See Payments below.
+- Renewals: a paid PG gets a `paid_until` date, but nothing asks for the next payment or stops the PG after it. Refunds are made by hand in the payment company's dashboard.
 - Adding a caretaker from the app, and the Android project.
 - Tax wording on invoices needs a chartered accountant's check before owners rely on it.
 
@@ -24,7 +25,21 @@ Each is a Vercel setting that takes effect on the next deploy.
 
 - `VITE_DEMO`: `1` only on the demo project, `0` on the main one.
 - `VITE_SIGNUP_OPEN`: `1` on the main project. Without it the buttons say "Opening soon". It needs WorkOS to accept the website's redirect address and `WORKOS_API_KEY` to be saved in Supabase.
-- `VITE_SHOW_PRICE`: set to `1` to show the monthly price. Vercel's free plan is for non-commercial use, so move to a paid plan first.
+- `VITE_SHOW_PRICE`: set to `1` to show the prices. Vercel's free plan is for non-commercial use, so move to a paid plan first.
+
+## Payments
+
+A new owner picks a plan and pays, and only then can they create their PG. The server asks the payment company whether the order is paid, or reads its signed message. What the browser says is never used. One payment opens one PG.
+
+Prices, the seller's name and the tax note are in `supabase/functions/pg-api/plans.ts`. To turn payments on:
+
+1. Run `supabase/migrations/20261228000000_plan_payments.sql` and deploy `pg-api`.
+2. Save `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` as Supabase Edge Function secrets, and turn on automatic capture in Razorpay.
+3. In Razorpay, add a webhook to `https://<project>.supabase.co/functions/v1/pg-api/billing/webhook` for the event `order.paid`, and save its secret as `RAZORPAY_WEBHOOK_SECRET`. Without it, a payment is still found when the owner's page checks for it.
+4. While the keys are test keys, set `PAYMENT_TESTERS` to the sign-in emails that should see the payment step. Everyone else signs up as before.
+5. Set `PAYMENT_GATEWAY` to `razorpay`. Clear it to turn payments off. PGs that exist are never asked to pay.
+
+Test and live mode have separate keys and webhooks. Another payment company goes in `gateways.ts` and `lib/checkout.ts`.
 
 ## Run it
 

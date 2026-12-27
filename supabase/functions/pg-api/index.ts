@@ -1,7 +1,8 @@
 /**
  * KirayePay server. One database holds many PGs; scope.ts keeps each request inside one of them.
  * supabaseAdmin below only ever sees the signed-in person's PG. rootDb sees everything and is
- * used for one thing: finding out which PG a login, a form link or an invitation belongs to.
+ * used for two things: finding out which PG a login, a form link or an invitation belongs to, and
+ * the payments that open a new PG.
  */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.1";
@@ -16,6 +17,8 @@ import {
 import {
   buyerOf, depositLines, GST_FREE_RENT_LIMIT, INVOICE_KINDS, rentLines, sellerOf, type InvoiceKind,
 } from "./invoices.ts";
+import { BillingError, checkOrders, record, startOrder, unusedPayment } from "./billing.ts";
+import { type Gateway, gatewayFrom, paysHere } from "./gateways.ts";
 
 const WORKOS_CLIENT_ID = Deno.env.get("WORKOS_CLIENT_ID") || "";
 if (!WORKOS_CLIENT_ID) throw new Error("Set the WORKOS_CLIENT_ID secret.");
@@ -910,6 +913,16 @@ function tableNamesParam(url: URL): string[] {
   return [...new Set(raw)];
 }
 
+/** The payment company in use, or null while payments are off. */
+function paymentGateway(): Gateway | null {
+  try {
+    return gatewayFrom((name) => Deno.env.get(name));
+  } catch (e) {
+    console.error("Payments are not set up:", e);
+    throw new HttpError("Payments aren't ready yet. Try again later.", 503);
+  }
+}
+
 /** What every screen may know about the signed-in person's PG. */
 async function pgSummary() {
   const [{ data, error }, s] = await Promise.all([
@@ -927,6 +940,16 @@ async function pgSummary() {
     planStatus: data.plan_status,
     paidUntil: data.paid_until,
   };
+}
+
+/** The payment company this person pays through, or null if they don't have to pay. */
+const gatewayFor = (caller: { email: string | null }) =>
+  paysHere((name) => Deno.env.get(name), caller.email) ? paymentGateway() : null;
+
+/** What a new owner has to pay, if anything. Null while payments are off. */
+async function signupBilling(caller: { workosUserId: string; email: string | null }) {
+  if (!gatewayFor(caller)) return null;
+  return { paidPlan: (await unusedPayment(rootDb, caller.workosUserId))?.plan || null };
 }
 
 function newPublicCode(): string {
@@ -1030,6 +1053,21 @@ async function handleRequest(req: Request): Promise<Response> {
   const method = req.method.toUpperCase();
 
   try {
+    // The payment company tells us about a payment. Its signature is the only proof we accept.
+    if (method === "POST" && path === "/billing/webhook") {
+      const gateway = paymentGateway();
+      if (!gateway) throw new HttpError("Not found.", 404);
+      let news;
+      try {
+        news = await gateway.readWebhook(await req.text(), req.headers);
+      } catch (e) {
+        console.error("Payment message refused:", e);
+        throw new HttpError("Refused.", 400);
+      }
+      if (news) await record(rootDb, gateway, news);
+      return json({ ok: true });
+    }
+
     // Public: preview an invitation by token (no bulk listing)
     if (method === "GET" && path === "/invite-preview") {
       const token = url.searchParams.get("token")?.trim();
@@ -1345,11 +1383,24 @@ async function handleRequest(req: Request): Promise<Response> {
         role: caller.role,
         tenant,
         canStartPg: caller.canStartPg,
+        billing: caller.role === "none" ? await signupBilling(caller) : null,
         pg: caller.role === "none" ? null : await pgSummary(),
       });
     }
 
-    // A new owner starts their PG. The login becomes its owner.
+    if (method === "POST" && (path === "/billing/order" || path === "/billing/check")) {
+      if (!caller.canStartPg) throw new HttpError("This login can't start a PG.", 409);
+      const gateway = gatewayFor(caller);
+      if (!gateway) throw new HttpError("No payment is needed.", 409);
+      if (path === "/billing/check") {
+        return json({ paidPlan: (await checkOrders(rootDb, gateway, caller.workosUserId))?.plan || null });
+      }
+      const { plan } = await parseJson(req);
+      return json(await startOrder(rootDb, gateway, { id: caller.workosUserId, email: caller.email }, plan), 201);
+    }
+
+    // A new owner starts their PG. The login becomes its owner. When payments are on, a payment
+    // that the payment company has confirmed has to come first.
     if (method === "POST" && path === "/signup") {
       if (caller.role === "owner" || caller.role === "caretaker") {
         throw new HttpError("This login already runs a PG.", 409);
@@ -1358,9 +1409,13 @@ async function handleRequest(req: Request): Promise<Response> {
         throw new HttpError("This email is a resident's login in a PG. Use another email for your own PG.", 409);
       }
       const details = pgDetailsFrom(await parseJson(req));
-      const { error } = await rootDb.rpc("create_pg", {
-        p_code: newPublicCode(), p_user: caller.workosUserId, p_email: caller.email, p_settings: details,
-      });
+      const owner = { p_code: newPublicCode(), p_user: caller.workosUserId, p_email: caller.email, p_settings: details };
+      const mustPay = Boolean(gatewayFor(caller));
+      const payment = mustPay ? await unusedPayment(rootDb, caller.workosUserId) : null;
+      if (mustPay && !payment) throw new HttpError("Pay for your plan first, then create your PG.", 402);
+      const { error } = payment
+        ? await rootDb.rpc("open_paid_pg", { p_order: payment.id, ...owner })
+        : await rootDb.rpc("create_pg", owner);
       if (error) {
         if (error.code === "23505") throw new HttpError("This login already runs a PG. Refresh the page.", 409);
         console.error("create_pg failed:", error);
@@ -3128,7 +3183,7 @@ Be concise, professional, and helpful.`;
 
     throw new HttpError(`Route not found: ${method} ${path}`, 404);
   } catch (err) {
-    if (err instanceof HttpError) {
+    if (err instanceof HttpError || err instanceof BillingError) {
       return errResponse(err.message, err.status);
     }
     console.error("Unhandled pg-api error:", err);

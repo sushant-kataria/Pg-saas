@@ -32,6 +32,12 @@
 .home-also { margin-top:24px; color:#CFE3DE; line-height:1.6; }
 .home-also strong { color:#fff; font-weight:600; }
 
+.home-data { padding-top:80px; display:grid; gap:28px; }
+.home-data dl { display:grid; }
+.home-data dl>div { padding-block:18px; border-top:1px solid var(--border); }
+.home-data dt { font-size:1.15rem; font-weight:600; }
+.home-data dd { margin-top:4px; color:var(--muted-foreground); line-height:1.5; max-width:52ch; }
+
 .home-price { padding-top:80px; }
 .home-price p,.home-end p { margin-top:12px; font-size:1.1rem; color:var(--muted-foreground); }
 .home-end { padding-block:80px; }
@@ -47,4 +53,6 @@
   .home-features { grid-template-columns:repeat(3,1fr); gap:32px; padding-block:112px 96px; }
   .home-note { grid-column:1/-1; }
   .home-steps ol { grid-template-columns:repeat(3,1fr); gap:32px; }
+  .home-data { grid-template-columns:.7fr 1.3fr; gap:56px; padding-top:104px; }
+  .home-data dl { grid-template-columns:1fr 1fr; column-gap:36px; }
 }

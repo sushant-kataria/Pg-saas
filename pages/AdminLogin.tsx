@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Loader2 } from 'lucide-react';
 import ThemeToggle from '../components/ThemeToggle';
 import BrandWordmark from '../components/BrandWordmark';
+import DataNote from '../components/DataNote';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -96,6 +97,7 @@ const AdminLogin: React.FC = () => {
             )}
           </CardContent>
         </Card>
+        <DataNote />
         <Button variant="ghost" className="w-full" onClick={() => navigate('/login')}>
           <ArrowLeft className="size-4" />
           I'm a tenant
